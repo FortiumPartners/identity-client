@@ -2,7 +2,7 @@ import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals
 import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import fastify, { type FastifyInstance } from 'fastify';
+import fastify, { LogController, type FastifyInstance } from 'fastify';
 import fastifyCookie from '@fastify/cookie';
 import express from 'express';
 import cookieParser from 'cookie-parser';
@@ -192,7 +192,7 @@ async function fastifyHarness(resolveLoginHint?: ResolveLoginHint): Promise<Harn
   // Fastify's own request log records the URL, query string included.
   const app: FastifyInstance = fastify({
     logger: { level: 'debug', stream: { write: (line: string) => lines.push(line) } },
-    disableRequestLogging: true,
+    logController: new LogController({ disableRequestLogging: true }),
   });
   await app.register(fastifyCookie, { secret: COOKIE_SECRET });
   await app.register(
