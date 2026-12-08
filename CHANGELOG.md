@@ -4,6 +4,18 @@ All notable changes to `@fortium/identity-client`, `@fortium/identity-client/exp
 
 Format follows [Keep a Changelog](https://keepachangelog.com/). This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.8.0] — 2026-12-08
+
+Core, Express and Fastify all move to 1.8.0.
+
+### Changed
+
+- **`jose` moves from 5.x to `^6.1.0`**, the only line that gets security fixes. No source change was needed: the package uses only `SignJWT`, `jwtVerify`, `createRemoteJWKSet` and the `JWTPayload` type, with `Uint8Array` secrets and URL-based JWKS, which v6 keeps unchanged. The package was already ESM-only (`"type": "module"`, `import`-only exports), so v6 dropping CommonJS builds changes nothing for consumers. Apps that pin their own `jose` 5 alongside this package will now resolve two copies until they move to 6.
+
+### Added
+
+- `tests/jose-real.test.ts` runs real (unmocked) jose through HS256 session tokens and JWKS-backed M2M verification against a local JWKS server, since `m2m.test.ts` mocks jose.
+
 ## [1.7.0] — 2026-10-13
 
 Core, Express and Fastify all move to 1.7.0. Closes #25. Since 1.6.0 the default `tokenEndpointAuthMethod` is `client_secret_basic`; set `'client_secret_post'` if an app's Identity registration still says post.

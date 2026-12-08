@@ -1,6 +1,6 @@
 {
   "name": "@fortium/identity-client-fastify",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Fastify plugin for Fortium Identity OIDC authentication",
   "type": "module",
   "main": "dist/index.js",
