@@ -1,6 +1,6 @@
 {
   "name": "@fortium/identity-client",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Fortium Identity OIDC client - core package",
   "type": "module",
   "main": "dist/index.js",
@@ -19,7 +19,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "jose": "^5.9.6"
+    "jose": "^6.1.0"
   },
   "devDependencies": {
     "typescript": "^5.7.0"
