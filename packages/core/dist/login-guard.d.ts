@@ -27,8 +27,10 @@ export declare function activeLoginGuard(raw: string | null | undefined, windowS
 /** Headers for the page renderLoginGuardPage returns. */
 export declare const LOGIN_GUARD_PAGE_HEADERS: Readonly<Record<string, string>>;
 /**
- * The plugin's own login route with `prompt=login`, built from the configured
- * callback URL (the login route is its sibling) and never from request input.
+ * The plugin's own login route with `prompt=select_account`, built from the
+ * configured callback URL (the login route is its sibling) and never from
+ * request input. Not `prompt=login`: that demands a fresh sign-in, and Google
+ * can answer from its own session, so the retry could be refused again.
  * `returnTo` must already have passed sanitizeReturnTo; it is kept on the link
  * so a retry lands where the original request meant to.
  */

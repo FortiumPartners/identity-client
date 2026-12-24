@@ -4,6 +4,18 @@ All notable changes to `@fortium/identity-client`, `@fortium/identity-client/exp
 
 Format follows [Keep a Changelog](https://keepachangelog.com/). This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.8.1] — 2026-12-24
+
+Core, Express and Fastify all move to 1.8.1. Closes #35.
+
+### Fixed
+
+- **The "Try again" link on the plugin's page uses `prompt=select_account` instead of `prompt=login`** (`loginGuardRetryUrl`). `prompt=login` makes Identity require a fresh sign-in, and Google can answer from its existing session, so Identity could refuse the retry too. With `select_account` the person chooses an account. `returnTo` is still kept on Fastify.
+
+### Action for apps
+
+If your own error page links to `/auth/login?prompt=login`, change that link to `/auth/login?prompt=select_account`. This replaces the advice in 1.7.0. It works with 1.7.0 and later, so it does not have to wait for this version. Keep `prompt=login` where you need proof of a fresh sign-in.
+
 ## [1.8.0] — 2026-12-08
 
 Core, Express and Fastify all move to 1.8.0.
