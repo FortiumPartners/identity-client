@@ -66,8 +66,10 @@ export const LOGIN_GUARD_PAGE_HEADERS = Object.freeze({
     'Referrer-Policy': 'no-referrer',
 });
 /**
- * The plugin's own login route with `prompt=login`, built from the configured
- * callback URL (the login route is its sibling) and never from request input.
+ * The plugin's own login route with `prompt=select_account`, built from the
+ * configured callback URL (the login route is its sibling) and never from
+ * request input. Not `prompt=login`: that demands a fresh sign-in, and Google
+ * can answer from its own session, so the retry could be refused again.
  * `returnTo` must already have passed sanitizeReturnTo; it is kept on the link
  * so a retry lands where the original request meant to.
  */
@@ -77,7 +79,7 @@ export function loginGuardRetryUrl(callbackUrl, returnTo) {
     base.pathname = base.pathname.replace(/\/+$/, '');
     const url = new URL('login', base);
     url.search = '';
-    url.searchParams.set('prompt', 'login');
+    url.searchParams.set('prompt', 'select_account');
     if (returnTo)
         url.searchParams.set('returnTo', returnTo);
     return url.toString();

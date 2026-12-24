@@ -150,7 +150,7 @@ describe('loginGuardBlocks (core)', () => {
 });
 
 describe('login guard page (core)', () => {
-  const RETRY = 'https://app.test/auth/login?prompt=login';
+  const RETRY = 'https://app.test/auth/login?prompt=select_account';
 
   it('has the headers of a terminal, uncacheable page', () => {
     expect(LOGIN_GUARD_PAGE_HEADERS).toEqual({
@@ -185,26 +185,26 @@ describe('login guard page (core)', () => {
   });
 
   describe('loginGuardRetryUrl', () => {
-    it('is the sibling login route of the callback URL, with prompt=login', () => {
-      expect(loginGuardRetryUrl('https://app.test/auth/callback')).toBe('https://app.test/auth/login?prompt=login');
+    it('is the sibling login route of the callback URL, with prompt=select_account', () => {
+      expect(loginGuardRetryUrl('https://app.test/auth/callback')).toBe('https://app.test/auth/login?prompt=select_account');
       expect(loginGuardRetryUrl('https://app.test/api/v2/auth/callback')).toBe(
-        'https://app.test/api/v2/auth/login?prompt=login',
+        'https://app.test/api/v2/auth/login?prompt=select_account',
       );
     });
 
     it('keeps an already validated returnTo, percent-encoded', () => {
       expect(loginGuardRetryUrl('https://app.test/auth/callback', '/deals?id=1&x=2')).toBe(
-        'https://app.test/auth/login?prompt=login&returnTo=%2Fdeals%3Fid%3D1%26x%3D2',
+        'https://app.test/auth/login?prompt=select_account&returnTo=%2Fdeals%3Fid%3D1%26x%3D2',
       );
     });
 
     it('resolves beside /callback when the callback URL ends in a slash', () => {
-      expect(loginGuardRetryUrl('https://app.test/auth/callback/')).toBe('https://app.test/auth/login?prompt=login');
-      expect(loginGuardRetryUrl('https://app.test/auth/callback//')).toBe('https://app.test/auth/login?prompt=login');
+      expect(loginGuardRetryUrl('https://app.test/auth/callback/')).toBe('https://app.test/auth/login?prompt=select_account');
+      expect(loginGuardRetryUrl('https://app.test/auth/callback//')).toBe('https://app.test/auth/login?prompt=select_account');
     });
 
     it('drops any query on the callback URL', () => {
-      expect(loginGuardRetryUrl('https://app.test/auth/callback?a=1')).toBe('https://app.test/auth/login?prompt=login');
+      expect(loginGuardRetryUrl('https://app.test/auth/callback?a=1')).toBe('https://app.test/auth/login?prompt=select_account');
     });
   });
 });
@@ -505,11 +505,11 @@ describe.each(HARNESSES)('%s plugin: login guard', (_name, build) => {
       expectGuardPage(trace.last as Res, 'access_denied');
     });
 
-    it('the Try again link goes through to the authorization endpoint with prompt=login', async () => {
+    it('the Try again link goes through to the authorization endpoint with prompt=select_account', async () => {
       const refusing = new Browser(h, 'naive');
       const refused = await refusing.visit(`${FRONTEND}/login`);
       const href = retryHref(refused.last as Res);
-      expect(href).toBe(`${FRONTEND}/auth/login?prompt=login`);
+      expect(href).toBe(`${FRONTEND}/auth/login?prompt=select_account`);
 
       // The user clicks it (Identity now waits at its sign-in page).
       const clicking = new Browser(h, 'naive', false);
@@ -517,7 +517,7 @@ describe.each(HARNESSES)('%s plugin: login guard', (_name, build) => {
       const trace = await clicking.visit(href);
       expect(trace.end).toBe('identity');
       expect(trace.authorizationRedirects).toBe(1);
-      expect(new URL(trace.hops.at(-1) as string).searchParams.get('prompt')).toBe('login');
+      expect(new URL(trace.hops.at(-1) as string).searchParams.get('prompt')).toBe('select_account');
       expect(clicking.jar.has('login_guard')).toBe(false);
     });
 
@@ -529,7 +529,7 @@ describe.each(HARNESSES)('%s plugin: login guard', (_name, build) => {
         browser.cookieHeader(),
       );
       expectGuardPage(hostile, 'access_denied');
-      expect(retryHref(hostile)).toBe(`${FRONTEND}/auth/login?prompt=login`);
+      expect(retryHref(hostile)).toBe(`${FRONTEND}/auth/login?prompt=select_account`);
       expect(hostile.body).not.toContain('evil');
       expect(hostile.body).not.toContain('<script');
     });
@@ -540,11 +540,11 @@ describe.each(HARNESSES)('%s plugin: login guard', (_name, build) => {
       const valid = await h.get('/auth/login?returnTo=%2Fdeals%2F7', browser.cookieHeader());
       const invalid = await h.get('/auth/login?returnTo=%2F%2Fevil.example', browser.cookieHeader());
       if (SUPPORTS_RETURN_TO[_name]) {
-        expect(retryHref(valid)).toBe(`${FRONTEND}/auth/login?prompt=login&returnTo=%2Fdeals%2F7`);
+        expect(retryHref(valid)).toBe(`${FRONTEND}/auth/login?prompt=select_account&returnTo=%2Fdeals%2F7`);
       } else {
-        expect(retryHref(valid)).toBe(`${FRONTEND}/auth/login?prompt=login`);
+        expect(retryHref(valid)).toBe(`${FRONTEND}/auth/login?prompt=select_account`);
       }
-      expect(retryHref(invalid)).toBe(`${FRONTEND}/auth/login?prompt=login`);
+      expect(retryHref(invalid)).toBe(`${FRONTEND}/auth/login?prompt=select_account`);
     });
 
     it('the page has no script, no style and no external resource', async () => {
