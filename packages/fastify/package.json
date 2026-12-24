@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@fastify/cookie": ">=9.0.0",
-    "@fortium/identity-client": "^1.7.0"
+    "@fortium/identity-client": "^1.8.1"
   },
   "peerDependencies": {
     "fastify": ">=4.0.0"

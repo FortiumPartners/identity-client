@@ -10,11 +10,11 @@ Core, Express and Fastify all move to 1.8.1. Closes #35.
 
 ### Fixed
 
-- **The "Try again" link on the plugin's page uses `prompt=select_account` instead of `prompt=login`** (`loginGuardRetryUrl`). `prompt=login` makes Identity require a fresh sign-in, and Google can answer from its existing session, so Identity could refuse the retry too. With `select_account` the person chooses an account. `returnTo` is still kept on Fastify.
+- **The "Try again" link on the plugin's page uses `prompt=select_account` instead of `prompt=login`** (`loginGuardRetryUrl`). `prompt=login` makes Identity require a fresh sign-in, and Google can answer from its existing session, so Identity could refuse the retry too. With `select_account` the person chooses an account. `returnTo` is still kept on Fastify. Express and Fastify now require core 1.8.1, which holds the fix.
 
 ### Action for apps
 
-If your own error page links to `/auth/login?prompt=login`, change that link to `/auth/login?prompt=select_account`. This replaces the advice in 1.7.0. It works with 1.7.0 and later, so it does not have to wait for this version. Keep `prompt=login` where you need proof of a fresh sign-in.
+If your own error page links to `/auth/login?prompt=login`, change that link to `/auth/login?prompt=select_account`. This replaces the advice in 1.7.0. It works with 1.7.0 and later, so it does not have to wait for this version. Keep `prompt=login` for a step that asks for a fresh sign-in, and check on your server that it is recent.
 
 ## [1.8.0] — 2026-12-08
 
