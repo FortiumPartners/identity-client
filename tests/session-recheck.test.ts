@@ -1175,6 +1175,23 @@ describe.each([
       expect((await get(resurrected)).status).toBe(401);
     });
 
+    it('a sign-out known by the refresh token alone holds for a request under way', async () => {
+      const { jar } = await signIn(app);
+      let release!: () => void;
+      slowGate = new Promise<void>((resolve) => (release = resolve));
+      answer = confirms(USER, { refresh_token: REFRESH });
+      setTime(61 * MIN);
+      const pending = get(jar, '/slow');
+      await until(() => slowArrived);
+      const out = await logout(only(jar, 'refresh_token'));
+      release();
+      const resurrected = store(store(jar, out), await pending);
+      expect(resurrected.auth_token).toBeDefined();
+      expect((await get(resurrected)).status).toBe(401);
+      // The session itself is marked from then on, with or without that cookie.
+      expect((await get(only(resurrected, 'auth_token'))).status).toBe(401);
+    });
+
     it('a session from before adoption, re-checked twice, is one session to a sign-out', async () => {
       const jar = await preAdoption(app);
       let release!: () => void;
@@ -1191,6 +1208,8 @@ describe.each([
       const resurrected = store(store(second, out), await pending);
       expect(resurrected.auth_token).toBeDefined();
       expect((await get(resurrected)).status).toBe(401);
+      // A valid UUID (version 8), for a list that checks.
+      expect(claimsIn(second).session_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
     });
 
     it('a /widget-token renewal pending at sign-out sets nothing', async () => {

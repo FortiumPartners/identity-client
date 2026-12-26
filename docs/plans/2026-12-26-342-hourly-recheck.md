@@ -23,10 +23,10 @@ createIdentityRouter({ ...identityOptions, sessionRecheck: recheck }) // turns o
 
 With `sessionRecheck` set, a session token carries `iat` (the last time Identity confirmed the person), `exp` = the earlier of `iat` + 3600 and the session end, and a new claim `session_end` (sign-in, or a `POST /refresh`, plus `sessionExpiresIn`, at most 24 hours). The session cookie's max age runs to `session_end`, so the expired token still reaches the hook.
 
-It also carries `session_id`, a random UUID that names one sign-in, so an app can keep a signed-out list:
+It also carries `session_id`, a UUID that names one sign-in (random, or derived from the token for a session from before adoption), so an app can keep a signed-out list:
 
 - The callback mints it, only when `sessionRecheck` is set. Without it, tokens are minted exactly as today.
-- A re-check keeps it, in the confirmed and the 30-second case. A token from before adoption gets one at its first confirmed re-check.
+- A re-check keeps it, in the confirmed and the 30-second case. A token from before adoption gets its derived one at its first re-check.
 - Neither the `authorize` hook's data nor anything else the app supplies can override `session_id` or `session_end`.
 - `beforeRecheck` sees it on the session argument.
 
@@ -58,7 +58,7 @@ Limit: a token minted before the app adopts this has up to 24 hours left and cou
 A request that is already under way when the person signs out must not sign the browser in again.
 
 - With `sessionRecheck` set, `POST /logout`, `GET /logout`, `GET /switch-account`, a refusal in `/refresh` and an `authorize` hook error in `/refresh` mark the session as ended in the shared memory: by `session_id` for 24 hours, the longest any copy of the session can still run (a token from before adoption can run longer, and then until its `exp`), and by refresh token hash as a remembered refusal (an hour). The id is read from a session cookie with a valid signature, expired or not. A token from before adoption has none, so its id is derived from the token itself, and every re-check of it gives the same one. A refusal by the hook marks the `session_id` too, because it drops the cookies before a sign-out route can read them.
-- The hook checks for an ended `session_id` on every request, and checks both marks again after the token call. `/refresh` and `/widget-token` check after their own calls, before they set cookies.
+- The hook checks both marks on every request, and again after the token call. `/refresh` and `/widget-token` check after their own calls, before they set cookies.
 - A full memory drops confirmations and failures before it drops a sign-out.
 - The memory is per process. An app running more than one instance needs its own signed-out list on `session_id` for this case.
 

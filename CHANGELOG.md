@@ -12,7 +12,7 @@ Core, Express and Fastify all move to 1.9.0. Refs FortiumPartners/identity#342.
 
 - **Hourly session re-check** (`createSessionRecheck`, Express and Fastify). With the plugin's `sessionRecheck` option set, a session token lasts one hour and is renewed only while Identity still stands behind the sign-in. See the README for how to adopt it. Without the option, tokens are minted as before.
 - **Claims `session_end` and `session_id`** on tokens minted with `sessionRecheck`.
-- **With `sessionRecheck`, a sign-out is remembered.** `/logout`, `/switch-account`, and a refusal or `authorize` error in `/refresh` mark the session as ended, so a request already under way cannot sign the browser in again. The memory is per process: an app running more than one instance needs its own signed-out list on `session_id`.
+- **With `sessionRecheck`, a sign-out is remembered.** `/logout`, `/switch-account`, a refusal by the re-check, and a refusal or `authorize` error in `/refresh` mark the session as ended, so a request already under way cannot sign the browser in again. The memory is per process: an app running more than one instance needs its own signed-out list on `session_id`.
 - **Exports** in core: `createSessionRecheckCore`, `authCookies`, `TokenEndpointError`, `isRefusedGrant`, and `readSessionToken`, which tells an expired session token from an invalid one.
 
 ### Changed

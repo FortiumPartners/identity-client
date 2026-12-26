@@ -31,13 +31,14 @@ const refreshKey = (refreshToken) => createHash('sha256').update(refreshToken).d
 const sessionKey = (sessionId) => `sid:${sessionId}`;
 /**
  * The session's id. A token from before adoption has none, so it is derived from
- * the signed part of the token: every re-check and sign-out then agree on it.
+ * the signed part of the token (as a version 8 UUID): every re-check and
+ * sign-out then agree on it.
  */
 function sessionIdOf(session, token) {
     if (typeof session.session_id === 'string')
         return session.session_id;
     const hex = createHash('sha256').update(token.slice(0, token.lastIndexOf('.'))).digest('hex');
-    return hex.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+    return hex.replace(/^(.{8})(.{4})(.{3})(.{3})(.{12}).*$/, '$1-$2-8$3-8$4-$5');
 }
 export function createSessionRecheckCore(config) {
     const now = config.now ?? Date.now;
@@ -196,6 +197,11 @@ export function createSessionRecheckCore(config) {
             const sessionId = sessionIdOf(session, sessionToken);
             if (sessionEnded(sessionId))
                 return refuse;
+            // A sign-out that came without the session cookie is known by the refresh token only.
+            if (refreshToken && isMarked(refreshKey(refreshToken))) {
+                await this.end(sessionToken, null);
+                return refuse;
+            }
             if (!expired && seconds() - session.iat < TOKEN_SECONDS)
                 return { action: 'none' };
             // A token from before adoption has no session_end: its exp stands in.
