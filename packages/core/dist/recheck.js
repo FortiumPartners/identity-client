@@ -29,6 +29,16 @@ const REFRESH_COOKIE_SECONDS = 7 * 86400;
 const refreshKey = (refreshToken) => createHash('sha256').update(refreshToken).digest('base64url');
 // No hash contains a colon, so the two kinds of key cannot meet.
 const sessionKey = (sessionId) => `sid:${sessionId}`;
+/**
+ * The session's id. A token from before adoption has none, so it is derived from
+ * the signed part of the token: every re-check and sign-out then agree on it.
+ */
+function sessionIdOf(session, token) {
+    if (typeof session.session_id === 'string')
+        return session.session_id;
+    const hex = createHash('sha256').update(token.slice(0, token.lastIndexOf('.'))).digest('hex');
+    return hex.slice(0, 32).replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+}
 export function createSessionRecheckCore(config) {
     const now = config.now ?? Date.now;
     const seconds = () => Math.floor(now() / 1000);
@@ -72,14 +82,14 @@ export function createSessionRecheckCore(config) {
         const entry = memory.get(key);
         return !!entry?.ended && seconds() < entry.until;
     }
-    const sessionEnded = (sessionId) => typeof sessionId === 'string' && isMarked(sessionKey(sessionId));
+    const sessionEnded = (sessionId) => isMarked(sessionKey(sessionId));
     async function askIdentity(refreshToken, subjectUserId, warn) {
         try {
             const tokens = await client.refreshToken(refreshToken, ASK_TIMEOUT_MS);
             if (!tokens.idToken)
                 throw new Error('no ID token');
             const claims = await client.validateIdToken(tokens.idToken);
-            return { kind: 'confirmed', at: seconds(), tokens, claims, newSessionId: randomUUID() };
+            return { kind: 'confirmed', at: seconds(), tokens, claims };
         }
         catch (err) {
             if (isRefusedGrant(err))
@@ -130,7 +140,9 @@ export function createSessionRecheckCore(config) {
             const iat = seconds();
             const sessionEnd = iat + lifetime;
             const previous = previousToken ? await readSessionToken(previousToken, sessionConfig, now()) : null;
-            const kept = previous && previous.session.fortiumUserId === payload.fortiumUserId ? previous.session.session_id : undefined;
+            const kept = previous && previous.session.fortiumUserId === payload.fortiumUserId
+                ? sessionIdOf(previous.session, previousToken)
+                : undefined;
             const token = await sign(payload, { session_id: kept || randomUUID(), session_end: sessionEnd }, { iat, exp: Math.min(iat + TOKEN_SECONDS, sessionEnd) });
             return { token, maxAge: lifetime };
         },
@@ -151,34 +163,23 @@ export function createSessionRecheckCore(config) {
          * read when its signature is good, expired or not.
          */
         async end(sessionToken, refreshToken) {
-            let earlier;
             // First, before anything is awaited.
-            if (refreshToken) {
-                const key = refreshKey(refreshToken);
-                earlier = memory.get(key)?.answer;
-                markEnded(key, seconds() + REMEMBER_SECONDS.refused);
-            }
+            if (refreshToken)
+                markEnded(refreshKey(refreshToken), seconds() + REMEMBER_SECONDS.refused);
             const read = sessionToken ? await readSessionToken(sessionToken, sessionConfig, now()) : null;
             if (!read)
                 return;
-            const { session_id: sessionId, session_end: sessionEnd, exp } = read.session;
+            const { session_end: sessionEnd, exp } = read.session;
             // Another copy of this session, renewed by POST /refresh, can end later than this one.
             const until = Math.max(typeof sessionEnd === 'number' ? sessionEnd : exp, seconds() + SESSION_MAX_SECONDS);
-            if (typeof sessionId === 'string') {
-                markEnded(sessionKey(sessionId), until);
-            }
-            else {
-                // From before adoption: a re-check already answered may be giving it an id.
-                void earlier?.then((answer) => {
-                    if (answer.kind === 'confirmed')
-                        markEnded(sessionKey(answer.newSessionId), until);
-                });
-            }
+            markEnded(sessionKey(sessionIdOf(read.session, sessionToken)), until);
         },
         /** Whether end() was told about this session or this refresh token. */
         async isEnded(sessionToken, refreshToken) {
             const read = sessionToken ? await readSessionToken(sessionToken, sessionConfig, now()) : null;
-            return sessionEnded(read?.session.session_id) || (!!refreshToken && isMarked(refreshKey(refreshToken)));
+            if (read && sessionEnded(sessionIdOf(read.session, sessionToken)))
+                return true;
+            return !!refreshToken && isMarked(refreshKey(refreshToken));
         },
         async check({ sessionToken, refreshToken, mayRenew, warn }) {
             if (!sessionToken)
@@ -192,7 +193,8 @@ export function createSessionRecheckCore(config) {
                 clear: [names.authToken, names.idToken, names.refreshToken, names.accessToken],
             };
             // Every time, before "still valid": a signed-out session stays out.
-            if (sessionEnded(session.session_id))
+            const sessionId = sessionIdOf(session, sessionToken);
+            if (sessionEnded(sessionId))
                 return refuse;
             if (!expired && seconds() - session.iat < TOKEN_SECONDS)
                 return { action: 'none' };
@@ -207,6 +209,9 @@ export function createSessionRecheckCore(config) {
             const answer = await ask(refreshToken, session.fortiumUserId, warn, true);
             if (answer.kind === 'refused' ||
                 (answer.kind === 'confirmed' && answer.claims.fortium_user_id !== session.fortiumUserId)) {
+                // The caller drops the cookies, so a sign-out route cannot mark it. The refresh
+                // token is left alone: it can be another person's.
+                await this.end(sessionToken, null);
                 return refuse;
             }
             const at = seconds();
@@ -215,7 +220,6 @@ export function createSessionRecheckCore(config) {
             const times = answer.kind === 'confirmed'
                 ? { iat: answer.at, exp: Math.min(answer.at + TOKEN_SECONDS, sessionEnd) }
                 : { iat: session.iat, exp: Math.min(answer.at + GRACE_SECONDS + GRACE_MARGIN_SECONDS, sessionEnd) };
-            const sessionId = session.session_id ?? (answer.kind === 'confirmed' ? answer.newSessionId : undefined);
             const token = await sign(session, { session_id: sessionId, session_end: sessionEnd }, times);
             const cookies = [{ name: names.authToken, value: token, maxAge: sessionEnd - at }];
             if (answer.kind === 'confirmed') {

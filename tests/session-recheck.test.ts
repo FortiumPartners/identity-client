@@ -605,8 +605,10 @@ describe.each([
       expect(tokenCalls).toBe(2);
     });
 
-    it('a refusal sticks for an hour', async () => {
+    it('a refusal sticks: for good to the session, for an hour to the refresh token alone', async () => {
       const jar = await preAdoption(app);
+      const refreshOnly = () =>
+        app.request('POST', '/auth/refresh', cookieHeader({ refresh_token: jar.refresh_token }));
       answer = refuses;
       setTime(61 * MIN);
       await get(jar);
@@ -615,7 +617,9 @@ describe.each([
       expect((await get(jar)).status).toBe(401);
       expect(tokenCalls).toBe(1);
       setTime(61 * MIN + 3600);
-      await get(jar);
+      expect((await get(jar)).status).toBe(401);
+      expect(tokenCalls).toBe(1);
+      expect((await refreshOnly()).status).toBe(503);
       expect(tokenCalls).toBe(2);
     });
 
@@ -1153,6 +1157,40 @@ describe.each([
       // Past the older copy's end, and past the hour a refresh token is remembered for.
       setTime(24 * 3600 + 10 * MIN);
       expect((await get(renewed)).status).toBe(401);
+    });
+
+    it('a sign-out the hook itself refuses still holds for a request under way', async () => {
+      const { jar } = await signIn(app);
+      let release!: () => void;
+      slowGate = new Promise<void>((resolve) => (release = resolve));
+      setTime(61 * MIN);
+      const pending = get(jar, '/slow');
+      await until(() => slowArrived);
+      setTime(62 * MIN);
+      answer = refuses;
+      const out = await logout(jar);
+      release();
+      const resurrected = store(store(jar, out), await pending);
+      expect(resurrected.auth_token).toBeDefined();
+      expect((await get(resurrected)).status).toBe(401);
+    });
+
+    it('a session from before adoption, re-checked twice, is one session to a sign-out', async () => {
+      const jar = await preAdoption(app);
+      let release!: () => void;
+      slowGate = new Promise<void>((resolve) => (release = resolve));
+      setTime(61 * MIN);
+      const pending = get(jar, '/slow');
+      await until(() => slowArrived);
+      // Past the 30 seconds a confirmation is remembered for.
+      setTime(62 * MIN);
+      const second = store(jar, await get(jar));
+      expect(tokenCalls).toBe(2);
+      const out = await logout(second);
+      release();
+      const resurrected = store(store(second, out), await pending);
+      expect(resurrected.auth_token).toBeDefined();
+      expect((await get(resurrected)).status).toBe(401);
     });
 
     it('a /widget-token renewal pending at sign-out sets nothing', async () => {

@@ -225,7 +225,7 @@ A token issued before adoption keeps its own expiry, up to 24 hours. It is re-ch
 
 A person stays signed in through an Identity outage until `session_end`. In each process the re-check asks at most once per refresh token per 30 seconds, and remembers a refusal for an hour. `/auth/refresh` shares that memory, so a remembered refusal or failure is answered without asking. It does ask again after a confirmation, because it needs fresh tokens and runs `authorize`. The renewal inside `/auth/widget-token` shares the memory the same way.
 
-**Sign-out.** `/logout`, `/switch-account`, and a refusal or `authorize` error in `/auth/refresh` mark the session as ended, so a request that was already under way cannot sign the browser in again. That memory is per process: **an app running more than one instance needs its own signed-out list on `session_id`** (check it where the app reads the session, on every request).
+**Sign-out.** `/logout`, `/switch-account`, a refusal by the re-check, and a refusal or `authorize` error in `/auth/refresh` mark the session as ended, so a request that was already under way cannot sign the browser in again. That memory is per process: **an app running more than one instance needs its own signed-out list on `session_id`** (check it where the app reads the session, on every request).
 
 ### Things to know
 
