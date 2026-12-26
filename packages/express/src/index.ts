@@ -1,6 +1,8 @@
 export { createIdentityRouter } from './plugin.js';
 export type { IdentityPluginOptions } from './plugin.js';
 export { createM2MAuth } from './plugin.js';
+export { createSessionRecheck } from './recheck.js';
+export type { SessionRecheck, SessionRecheckOptions } from './recheck.js';
 export { requireAuth } from './middleware.js';
 export type { RequireAuthOptions } from './middleware.js';
 

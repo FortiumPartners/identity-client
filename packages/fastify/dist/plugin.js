@@ -9,20 +9,15 @@
  */
 import fp from 'fastify-plugin';
 import '@fastify/cookie'; // Type augmentations for cookies
-import { IdentityClient, createSessionToken, verifySessionToken, verifyM2MToken, parsePendingStates, appendPendingState, selectPendingState, removePendingState, serializePendingStates, sanitizeReturnTo, sanitizeLoginHint, sanitizeCallbackError, serializeLoginGuard, activeLoginGuard, loginGuardBlocks, loginGuardRetryUrl, renderLoginGuardPage, LOGIN_GUARD_DEFAULT_SECONDS, LOGIN_GUARD_PAGE_HEADERS, serializeAccessToken, usableAccessToken, } from '@fortium/identity-client';
-// Cookie name helpers
-function cookieName(prefix, name) {
-    return prefix ? `${prefix}_${name}` : name;
-}
+import { IdentityClient, createSessionToken, verifySessionToken, verifyM2MToken, parsePendingStates, appendPendingState, selectPendingState, removePendingState, serializePendingStates, sanitizeReturnTo, sanitizeLoginHint, sanitizeCallbackError, serializeLoginGuard, activeLoginGuard, loginGuardBlocks, loginGuardRetryUrl, renderLoginGuardPage, LOGIN_GUARD_DEFAULT_SECONDS, LOGIN_GUARD_PAGE_HEADERS, serializeAccessToken, usableAccessToken, authCookies, isRefusedGrant, } from '@fortium/identity-client';
 async function identityPluginImpl(app, opts) {
-    const prefix = opts.cookiePrefix || '';
-    const OIDC_STATE_COOKIE = cookieName(prefix, 'oidc_state');
-    const AUTH_TOKEN_COOKIE = cookieName(prefix, 'auth_token');
-    const ID_TOKEN_COOKIE = cookieName(prefix, 'id_token');
-    const REFRESH_TOKEN_COOKIE = cookieName(prefix, 'refresh_token');
-    const ACCESS_TOKEN_COOKIE = cookieName(prefix, 'identity_access_token');
-    const LOGIN_GUARD_COOKIE = cookieName(prefix, 'login_guard');
-    const isProd = process.env.NODE_ENV === 'production';
+    const { names, attributes } = authCookies(opts);
+    const OIDC_STATE_COOKIE = names.oidcState;
+    const AUTH_TOKEN_COOKIE = names.authToken;
+    const ID_TOKEN_COOKIE = names.idToken;
+    const REFRESH_TOKEN_COOKIE = names.refreshToken;
+    const ACCESS_TOKEN_COOKIE = names.accessToken;
+    const LOGIN_GUARD_COOKIE = names.loginGuard;
     const loginGuardSeconds = opts.loginGuardSeconds ?? LOGIN_GUARD_DEFAULT_SECONDS;
     if (!Number.isFinite(loginGuardSeconds) || loginGuardSeconds < 0) {
         throw new TypeError(`loginGuardSeconds must be a number of seconds >= 0, got '${String(opts.loginGuardSeconds)}'`);
@@ -45,23 +40,15 @@ async function identityPluginImpl(app, opts) {
         ? `${opts.frontendUrl}${opts.postLogoutPath}`
         : `${opts.frontendUrl}/login`;
     // Helper: standard cookie options
-    const sameSiteAttr = opts.cookieSameSite || 'lax';
-    // SameSite=None requires Secure per browser spec — force secure in that case
-    // even outside production (still gated by HTTPS on Render etc.).
-    const cookieSecure = isProd || sameSiteAttr === 'none';
     function cookieOpts(maxAge) {
-        const base = {
-            httpOnly: true,
-            secure: cookieSecure,
-            sameSite: sameSiteAttr,
-            maxAge,
-            path: '/',
-            signed: true,
-        };
-        if (opts.cookieDomain) {
-            base.domain = opts.cookieDomain;
-        }
-        return base;
+        return { ...attributes, maxAge, signed: true };
+    }
+    // Helper: the session token for a sign-in or a /refresh, and its cookie's
+    // lifetime. `previousToken` is the request's current one (see sessionRecheck).
+    async function newSession(payload, previousToken) {
+        if (opts.sessionRecheck)
+            return opts.sessionRecheck.mintSession(payload, previousToken);
+        return { token: await createSessionToken(payload, sessionConfig), maxAge: 86400 }; // 24h
     }
     // Helper: options for clearCookie (must include domain to clear cross-subdomain cookies)
     const clearOpts = opts.cookieDomain
@@ -122,34 +109,49 @@ async function identityPluginImpl(app, opts) {
                 body: { error: 'unauthorized', error_description: 'no usable access token and no refresh token; re-authenticate' },
             };
         }
+        const refusedByIdentity = {
+            status: 401,
+            body: { error: 'unauthorized', error_description: 'access token refresh was refused; re-authenticate' },
+        };
+        const identityUnavailable = {
+            status: 503,
+            body: { error: 'service_unavailable', error_description: 'identity provider is unavailable' },
+        };
+        const recheck = opts.sessionRecheck;
+        const sessionCookie = unsign(request, AUTH_TOKEN_COOKIE);
         let tokens;
-        try {
-            tokens = await refreshOnce(refreshTokenValue);
+        let claims;
+        if (recheck) {
+            // The re-check's memory, as POST /refresh: what it already knows is not asked again.
+            const answer = await recheck.refresh(request, refreshTokenValue);
+            if (answer.kind === 'refused')
+                return refusedByIdentity;
+            if (answer.kind === 'failed')
+                return identityUnavailable;
+            ({ tokens, claims } = answer);
         }
-        catch (err) {
-            const refreshErr = err;
-            // Identity refused the refresh (4xx other than 429): the grant is gone,
-            // so re-auth. 429, 5xx and network failures are retryable: 503.
-            const status = refreshErr.statusCode;
-            if (status && status >= 400 && status < 500 && status !== 429) {
-                request.log.warn({ audience, subjectUserId: session.fortiumUserId, identityStatus: refreshErr.statusCode }, 'widget-token refresh refused by Identity');
-                return {
-                    status: 401,
-                    body: { error: 'unauthorized', error_description: 'access token refresh was refused; re-authenticate' },
-                };
+        else
+            try {
+                tokens = await refreshOnce(refreshTokenValue);
             }
-            request.log.error({ audience, subjectUserId: session.fortiumUserId, identityStatus: status, err: refreshErr.message }, 'widget-token refresh failed (Identity unavailable)');
-            return {
-                status: 503,
-                body: { error: 'service_unavailable', error_description: 'identity provider is unavailable' },
-            };
-        }
+            catch (err) {
+                const refreshErr = err;
+                // Identity refused the refresh (4xx other than 429): the grant is gone,
+                // so re-auth. 429, 5xx and network failures are retryable: 503.
+                const status = refreshErr.statusCode;
+                if (status && status >= 400 && status < 500 && status !== 429) {
+                    request.log.warn({ audience, subjectUserId: session.fortiumUserId, identityStatus: refreshErr.statusCode }, 'widget-token refresh refused by Identity');
+                    return refusedByIdentity;
+                }
+                request.log.error({ audience, subjectUserId: session.fortiumUserId, identityStatus: status, err: refreshErr.message }, 'widget-token refresh failed (Identity unavailable)');
+                return identityUnavailable;
+            }
         // The refresh token cookie is not tied to the session cookie: an app
         // route that sets only auth_token can leave an earlier user's in place.
         // Bind the result to the session user through its validated ID token.
-        let refreshedUserId;
+        let refreshedUserId = claims?.fortium_user_id;
         let validationError;
-        if (tokens.idToken) {
+        if (!claims && tokens.idToken) {
             try {
                 refreshedUserId = (await client.validateIdToken(tokens.idToken)).fortium_user_id;
             }
@@ -171,6 +173,8 @@ async function identityPluginImpl(app, opts) {
                 body: { error: 'unauthorized', error_description: 'refreshed token does not belong to the session user; re-authenticate' },
             };
         }
+        if (await recheck?.isEnded(sessionCookie, refreshTokenValue))
+            return refusedByIdentity;
         setAccessTokenCookie(reply, tokens.accessToken, tokens.expiresIn, refreshedUserId);
         if (tokens.refreshToken) {
             reply.setCookie(REFRESH_TOKEN_COOKIE, tokens.refreshToken, cookieOpts(7 * 86400));
@@ -358,11 +362,11 @@ async function identityPluginImpl(app, opts) {
                 email: claims.email,
                 ...extraSessionData,
             };
-            const sessionToken = await createSessionToken(sessionPayload, sessionConfig);
+            const { token: sessionToken, maxAge: sessionMaxAge } = await newSession(sessionPayload);
             // A successful sign-in ends the guard.
             reply.clearCookie(LOGIN_GUARD_COOKIE, clearOpts);
             // Set cookies
-            reply.setCookie(AUTH_TOKEN_COOKIE, sessionToken, cookieOpts(86400)); // 24h
+            reply.setCookie(AUTH_TOKEN_COOKIE, sessionToken, cookieOpts(sessionMaxAge));
             reply.setCookie(ID_TOKEN_COOKIE, idToken, cookieOpts(86400)); // 24h
             if (refreshToken) {
                 reply.setCookie(REFRESH_TOKEN_COOKIE, refreshToken, cookieOpts(7 * 86400)); // 7d
@@ -408,22 +412,75 @@ async function identityPluginImpl(app, opts) {
         if (!refreshTokenValue) {
             return reply.status(401).send({ error: { code: 'NO_REFRESH_TOKEN', message: 'No refresh token' } });
         }
+        const recheck = opts.sessionRecheck;
+        const sessionCookie = unsign(request, AUTH_TOKEN_COOKIE);
+        // Identity could not be asked: keep the cookies, so the sign-in survives.
+        const unavailable = () => reply
+            .status(503)
+            .header('Retry-After', '30')
+            .send({ error: { code: 'IDENTITY_UNAVAILABLE', message: 'Identity is unavailable, try again' } });
+        // The sign-in has ended, or the app no longer accepts this person.
+        const refused = () => {
+            reply.clearCookie(AUTH_TOKEN_COOKIE, clearOpts);
+            reply.clearCookie(ID_TOKEN_COOKIE, clearOpts);
+            reply.clearCookie(REFRESH_TOKEN_COOKIE, clearOpts);
+            reply.clearCookie(ACCESS_TOKEN_COOKIE, clearOpts);
+            return reply.status(401).send({ error: { code: 'REFRESH_FAILED', message: 'Token refresh failed' } });
+        };
+        // The same, remembered, so that a request under way cannot bring it back.
+        const ended = async () => {
+            await recheck?.end(sessionCookie, refreshTokenValue);
+            return refused();
+        };
+        let tokens;
+        let claims;
+        if (recheck) {
+            // Shares the re-check's memory: after a refusal or a failure, repeating
+            // this call does not repeat the call to Identity.
+            const answer = await recheck.refresh(request, refreshTokenValue);
+            if (answer.kind === 'refused')
+                return ended();
+            if (answer.kind === 'failed')
+                return unavailable();
+            ({ tokens, claims } = answer);
+        }
+        else {
+            try {
+                tokens = await refreshOnce(refreshTokenValue);
+            }
+            catch (err) {
+                return isRefusedGrant(err) ? refused() : unavailable();
+            }
+        }
         try {
-            const tokens = await refreshOnce(refreshTokenValue);
             if (tokens.idToken) {
-                const claims = await client.validateIdToken(tokens.idToken);
+                try {
+                    claims ??= await client.validateIdToken(tokens.idToken);
+                }
+                catch {
+                    // Signing keys unavailable, or an ID token that proves nothing.
+                    return unavailable();
+                }
                 // Rebuild session with authorize hook
                 let extraSessionData = {};
                 if (opts.authorize) {
-                    extraSessionData = await opts.authorize(claims);
+                    try {
+                        extraSessionData = await opts.authorize(claims);
+                    }
+                    catch {
+                        return ended();
+                    }
                 }
                 const sessionPayload = {
                     fortiumUserId: claims.fortium_user_id,
                     email: claims.email,
                     ...extraSessionData,
                 };
-                const sessionToken = await createSessionToken(sessionPayload, sessionConfig);
-                reply.setCookie(AUTH_TOKEN_COOKIE, sessionToken, cookieOpts(86400));
+                const session = await newSession(sessionPayload, sessionCookie);
+                // A sign-out may have happened while this request waited.
+                if (await recheck?.isEnded(sessionCookie, refreshTokenValue))
+                    return refused();
+                reply.setCookie(AUTH_TOKEN_COOKIE, session.token, cookieOpts(session.maxAge));
                 reply.setCookie(ID_TOKEN_COOKIE, tokens.idToken, cookieOpts(86400));
                 setAccessTokenCookie(reply, tokens.accessToken, tokens.expiresIn, claims.fortium_user_id);
             }
@@ -434,15 +491,11 @@ async function identityPluginImpl(app, opts) {
             if (tokens.refreshToken) {
                 reply.setCookie(REFRESH_TOKEN_COOKIE, tokens.refreshToken, cookieOpts(7 * 86400));
             }
-            reply.send({ success: true });
+            return reply.send({ success: true });
         }
         catch {
-            // Clear all cookies on refresh failure
-            reply.clearCookie(AUTH_TOKEN_COOKIE, clearOpts);
-            reply.clearCookie(ID_TOKEN_COOKIE, clearOpts);
-            reply.clearCookie(REFRESH_TOKEN_COOKIE, clearOpts);
-            reply.clearCookie(ACCESS_TOKEN_COOKIE, clearOpts);
-            return reply.status(401).send({ error: { code: 'REFRESH_FAILED', message: 'Token refresh failed' } });
+            // Signing the session failed
+            return refused();
         }
     });
     // ------------------------------------------------------------------
@@ -583,6 +636,7 @@ async function identityPluginImpl(app, opts) {
     // POST /auth/logout — Clear cookies, return Identity logout URL (for SPAs)
     // ------------------------------------------------------------------
     app.post('/logout', async (request, reply) => {
+        await opts.sessionRecheck?.end(unsign(request, AUTH_TOKEN_COOKIE), unsign(request, REFRESH_TOKEN_COOKIE));
         const idToken = unsign(request, ID_TOKEN_COOKIE);
         reply.clearCookie(AUTH_TOKEN_COOKIE, clearOpts);
         reply.clearCookie(ID_TOKEN_COOKIE, clearOpts);
@@ -595,6 +649,7 @@ async function identityPluginImpl(app, opts) {
     // GET /auth/logout — Clear cookies, redirect to Identity logout (for MPA/links)
     // ------------------------------------------------------------------
     app.get('/logout', async (request, reply) => {
+        await opts.sessionRecheck?.end(unsign(request, AUTH_TOKEN_COOKIE), unsign(request, REFRESH_TOKEN_COOKIE));
         const idToken = unsign(request, ID_TOKEN_COOKIE);
         reply.clearCookie(AUTH_TOKEN_COOKIE, clearOpts);
         reply.clearCookie(ID_TOKEN_COOKIE, clearOpts);
@@ -607,7 +662,8 @@ async function identityPluginImpl(app, opts) {
     // GET /auth/switch-account — Clear cookies, destroy Identity session,
     // redirect back to app login with fresh account picker
     // ------------------------------------------------------------------
-    app.get('/switch-account', async (_request, reply) => {
+    app.get('/switch-account', async (request, reply) => {
+        await opts.sessionRecheck?.end(unsign(request, AUTH_TOKEN_COOKIE), unsign(request, REFRESH_TOKEN_COOKIE));
         reply.clearCookie(AUTH_TOKEN_COOKIE, clearOpts);
         reply.clearCookie(ID_TOKEN_COOKIE, clearOpts);
         reply.clearCookie(REFRESH_TOKEN_COOKIE, clearOpts);

@@ -9,6 +9,7 @@
  */
 import { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import type { SessionRecheck } from './recheck.js';
 import type { TokenEndpointAuthMethod, FortiumClaims, SessionPayload, M2MAuthOptions, M2MTokenPayload } from '@fortium/identity-client';
 export interface IdentityPluginOptions {
     /** Identity issuer URL (e.g., https://identity.fortiumsoftware.com) */
@@ -52,6 +53,12 @@ export interface IdentityPluginOptions {
      * interactive step that follows goes through. 0 turns the guard off.
      */
     loginGuardSeconds?: number;
+    /**
+     * The middleware from createSessionRecheck(). Setting it makes session
+     * tokens last one hour, renewed by that middleware while Identity still
+     * stands behind the sign-in. Without it, tokens are minted as before.
+     */
+    sessionRecheck?: SessionRecheck;
     /**
      * Called after Identity authenticates the user.
      * Use to check authorization (e.g., admin allowlist) and return extra session data.

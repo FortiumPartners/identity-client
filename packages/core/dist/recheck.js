@@ -1,0 +1,240 @@
+/**
+ * The hourly re-check with Identity (FortiumPartners/identity#342).
+ *
+ * A session token lives one hour. When it is due, the app asks Identity with
+ * the refresh token whether it still stands behind the sign-in, and the token
+ * is renewed, refused, or (when Identity could not be asked) honoured until
+ * it can be asked again. A sign-out this process served is remembered, so a
+ * request already under way cannot bring the session back. This file holds the
+ * decision; the plugins only move cookies.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import { IdentityClient, TokenEndpointError, isRefusedGrant } from './identity-client.js';
+import { readSessionToken, sessionLifetimeSeconds, signSessionClaims } from './session.js';
+import { serializeAccessToken } from './access-token-cookie.js';
+import { authCookies } from './cookies.js';
+/** How long a session token is good for before Identity has to confirm it again. */
+const TOKEN_SECONDS = 3600;
+/** The longest a session runs, whatever sessionExpiresIn says. */
+const SESSION_MAX_SECONDS = 86400;
+/** How long a failure to ask Identity is remembered before it is asked again. */
+const GRACE_SECONDS = 30;
+/** How much longer than that a session honoured through a failure runs. */
+const GRACE_MARGIN_SECONDS = 10;
+const ASK_TIMEOUT_MS = 5000;
+/** How long an answer is remembered, per refresh token and process. */
+const REMEMBER_SECONDS = { confirmed: 30, refused: 3600, failed: GRACE_SECONDS };
+const MEMORY_LIMIT = 10_000;
+const REFRESH_COOKIE_SECONDS = 7 * 86400;
+const refreshKey = (refreshToken) => createHash('sha256').update(refreshToken).digest('base64url');
+// No hash contains a colon, so the two kinds of key cannot meet.
+const sessionKey = (sessionId) => `sid:${sessionId}`;
+export function createSessionRecheckCore(config) {
+    const now = config.now ?? Date.now;
+    const seconds = () => Math.floor(now() / 1000);
+    const { names } = authCookies(config);
+    const client = new IdentityClient({
+        issuer: config.issuer,
+        clientId: config.clientId,
+        clientSecret: config.clientSecret,
+        tokenEndpointAuthMethod: config.tokenEndpointAuthMethod,
+    });
+    const sessionConfig = { jwtSecret: config.jwtSecret, issuer: config.sessionIssuer };
+    const lifetimeSeconds = async () => Math.min(await sessionLifetimeSeconds(config.sessionExpiresIn || '24h'), SESSION_MAX_SECONDS);
+    // Keyed on a hash of the refresh token, and for a sign-out on the session_id too.
+    const limit = config.memoryLimit ?? MEMORY_LIMIT;
+    const memory = new Map();
+    function makeRoom() {
+        if (memory.size < limit)
+            return;
+        const at = seconds();
+        for (const [key, entry] of memory) {
+            if (entry.until !== undefined && entry.until <= at)
+                memory.delete(key);
+        }
+        if (memory.size < limit)
+            return;
+        // Still full: drop the oldest answer, then the oldest pending call, and a
+        // sign-out only when there is nothing else. Maps iterate in insertion order.
+        const entries = [...memory];
+        const [key] = entries.find(([, entry]) => !entry.ended && entry.until !== undefined) ??
+            entries.find(([, entry]) => !entry.ended) ??
+            entries[0];
+        memory.delete(key);
+    }
+    /** Remember a sign-out as a refusal. */
+    function markEnded(key, until) {
+        memory.delete(key);
+        makeRoom();
+        memory.set(key, { answer: Promise.resolve({ kind: 'refused', at: seconds() }), until, ended: true });
+    }
+    function isMarked(key) {
+        const entry = memory.get(key);
+        return !!entry?.ended && seconds() < entry.until;
+    }
+    const sessionEnded = (sessionId) => typeof sessionId === 'string' && isMarked(sessionKey(sessionId));
+    async function askIdentity(refreshToken, subjectUserId, warn) {
+        try {
+            const tokens = await client.refreshToken(refreshToken, ASK_TIMEOUT_MS);
+            if (!tokens.idToken)
+                throw new Error('no ID token');
+            const claims = await client.validateIdToken(tokens.idToken);
+            return { kind: 'confirmed', at: seconds(), tokens, claims, newSessionId: randomUUID() };
+        }
+        catch (err) {
+            if (isRefusedGrant(err))
+                return { kind: 'refused', at: seconds() };
+            // Never the message: a parser's or a network library's can quote what was sent or received.
+            const { code, name } = err;
+            warn({
+                subjectUserId,
+                identityStatus: err instanceof TokenEndpointError ? err.statusCode : undefined,
+                oauthError: err instanceof TokenEndpointError ? err.oauthError : undefined,
+                reason: typeof code === 'string' ? code : name,
+            });
+            return { kind: 'failed', at: seconds() };
+        }
+    }
+    // Requests holding the same refresh token share the call and its answer.
+    // `reuseConfirmation` false asks again after a confirmation (not after a
+    // refusal or a failure, and a pending call is shared either way).
+    function ask(refreshToken, subjectUserId, warn, reuseConfirmation) {
+        const key = refreshKey(refreshToken);
+        const known = memory.get(key);
+        if (known &&
+            (known.until === undefined || (seconds() < known.until && (reuseConfirmation || !known.confirmed)))) {
+            return known.answer;
+        }
+        memory.delete(key);
+        makeRoom();
+        const entry = { answer: askIdentity(refreshToken, subjectUserId, warn) };
+        memory.set(key, entry);
+        void entry.answer.then((answer) => {
+            entry.until = answer.at + REMEMBER_SECONDS[answer.kind];
+            entry.confirmed = answer.kind === 'confirmed';
+        });
+        return entry.answer;
+    }
+    // The library's claims go on last: nothing in `claims` can override them.
+    function sign(claims, fixed, times) {
+        return signSessionClaims({ ...claims, ...fixed }, times, sessionConfig);
+    }
+    return {
+        /**
+         * The session token for a sign-in, or for POST /refresh, which passes the
+         * request's current one as `previousToken`: its session_id is kept when it
+         * is this app's, expired or not, and names the same person.
+         */
+        async mint(payload, previousToken) {
+            const lifetime = await lifetimeSeconds();
+            const iat = seconds();
+            const sessionEnd = iat + lifetime;
+            const previous = previousToken ? await readSessionToken(previousToken, sessionConfig, now()) : null;
+            const kept = previous && previous.session.fortiumUserId === payload.fortiumUserId ? previous.session.session_id : undefined;
+            const token = await sign(payload, { session_id: kept || randomUUID(), session_end: sessionEnd }, { iat, exp: Math.min(iat + TOKEN_SECONDS, sessionEnd) });
+            return { token, maxAge: lifetime };
+        },
+        /**
+         * For POST /refresh and /widget-token, which need fresh tokens: a remembered confirmation is
+         * not reused, a remembered refusal or failure is, and its own answer is
+         * remembered for the re-check.
+         */
+        async refresh(refreshToken, warn) {
+            const answer = await ask(refreshToken, undefined, warn, false);
+            return answer.kind === 'confirmed'
+                ? { kind: 'confirmed', tokens: answer.tokens, claims: answer.claims }
+                : { kind: answer.kind };
+        },
+        /**
+         * The person signed out, or was refused: remember it, so that a request
+         * already under way cannot bring the session back. The session token is
+         * read when its signature is good, expired or not.
+         */
+        async end(sessionToken, refreshToken) {
+            let earlier;
+            // First, before anything is awaited.
+            if (refreshToken) {
+                const key = refreshKey(refreshToken);
+                earlier = memory.get(key)?.answer;
+                markEnded(key, seconds() + REMEMBER_SECONDS.refused);
+            }
+            const read = sessionToken ? await readSessionToken(sessionToken, sessionConfig, now()) : null;
+            if (!read)
+                return;
+            const { session_id: sessionId, session_end: sessionEnd, exp } = read.session;
+            const until = typeof sessionEnd === 'number' ? sessionEnd : exp;
+            if (typeof sessionId === 'string') {
+                markEnded(sessionKey(sessionId), until);
+            }
+            else {
+                // From before adoption: a re-check already answered may be giving it an id.
+                void earlier?.then((answer) => {
+                    if (answer.kind === 'confirmed')
+                        markEnded(sessionKey(answer.newSessionId), until);
+                });
+            }
+        },
+        /** Whether end() was told about this session or this refresh token. */
+        async isEnded(sessionToken, refreshToken) {
+            const read = sessionToken ? await readSessionToken(sessionToken, sessionConfig, now()) : null;
+            return sessionEnded(read?.session.session_id) || (!!refreshToken && isMarked(refreshKey(refreshToken)));
+        },
+        async check({ sessionToken, refreshToken, mayRenew, warn }) {
+            if (!sessionToken)
+                return { action: 'none' };
+            const read = await readSessionToken(sessionToken, sessionConfig, now());
+            if (!read)
+                return { action: 'none' };
+            const { session, expired } = read;
+            const refuse = {
+                action: 'refuse',
+                clear: [names.authToken, names.idToken, names.refreshToken, names.accessToken],
+            };
+            // Every time, before "still valid": a signed-out session stays out.
+            if (sessionEnded(session.session_id))
+                return refuse;
+            if (!expired && seconds() - session.iat < TOKEN_SECONDS)
+                return { action: 'none' };
+            // A token from before adoption has no session_end: its exp stands in.
+            const sessionEnd = typeof session.session_end === 'number' ? session.session_end : session.exp;
+            if (seconds() >= sessionEnd)
+                return { action: 'none' };
+            if (!refreshToken)
+                return { action: 'none' };
+            if (mayRenew && (await mayRenew(session, sessionToken)) === false)
+                return { action: 'none' };
+            const answer = await ask(refreshToken, session.fortiumUserId, warn, true);
+            if (answer.kind === 'refused' ||
+                (answer.kind === 'confirmed' && answer.claims.fortium_user_id !== session.fortiumUserId)) {
+                return refuse;
+            }
+            const at = seconds();
+            // Counted from the answer, not from this request, so a remembered failure
+            // cannot keep pushing the end further out.
+            const times = answer.kind === 'confirmed'
+                ? { iat: answer.at, exp: Math.min(answer.at + TOKEN_SECONDS, sessionEnd) }
+                : { iat: session.iat, exp: Math.min(answer.at + GRACE_SECONDS + GRACE_MARGIN_SECONDS, sessionEnd) };
+            const sessionId = session.session_id ?? (answer.kind === 'confirmed' ? answer.newSessionId : undefined);
+            const token = await sign(session, { session_id: sessionId, session_end: sessionEnd }, times);
+            const cookies = [{ name: names.authToken, value: token, maxAge: sessionEnd - at }];
+            if (answer.kind === 'confirmed') {
+                const { accessToken, expiresIn, refreshToken: returned } = answer.tokens;
+                const accessMaxAge = answer.at + expiresIn - at;
+                if (accessMaxAge > 0) {
+                    cookies.push({
+                        name: names.accessToken,
+                        value: serializeAccessToken(accessToken, expiresIn, session.fortiumUserId, answer.at * 1000),
+                        maxAge: accessMaxAge,
+                    });
+                }
+                if (returned) {
+                    cookies.push({ name: names.refreshToken, value: returned, maxAge: REFRESH_COOKIE_SECONDS });
+                }
+            }
+            // The sign-out may have happened while this request waited.
+            if (sessionEnded(sessionId) || isMarked(refreshKey(refreshToken)))
+                return refuse;
+            return { action: 'renew', cookies };
+        },
+    };
+}

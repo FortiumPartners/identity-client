@@ -44,6 +44,29 @@ export interface IdentityClientConfig {
   tokenEndpointAuthMethod?: TokenEndpointAuthMethod;
 }
 
+/**
+ * A non-2xx answer from the token endpoint to a refresh. The message holds the
+ * status only, never the response body.
+ */
+export class TokenEndpointError extends Error {
+  constructor(
+    readonly statusCode: number,
+    /** The body's `error` code (RFC 6749 section 5.2), when it has a well-formed one. */
+    readonly oauthError?: string,
+  ) {
+    super(`Token refresh failed: HTTP ${statusCode}`);
+    this.name = 'TokenEndpointError';
+  }
+}
+
+/**
+ * True only when Identity refused the grant: the sign-in has ended. Everything
+ * else (network, 429, 5xx, other 4xx) means it could not be asked.
+ */
+export function isRefusedGrant(err: unknown): boolean {
+  return err instanceof TokenEndpointError && err.statusCode === 400 && err.oauthError === 'invalid_grant';
+}
+
 /** application/x-www-form-urlencoded encoding of one value (RFC 6749 Appendix B). */
 function formUrlEncode(value: string): string {
   return new URLSearchParams({ v: value }).toString().slice(2);
@@ -200,8 +223,12 @@ export class IdentityClient {
 
   /**
    * Exchange refresh token for new tokens.
+   *
+   * @param timeoutMs - Give up after this long (default: no limit)
+   * @throws TokenEndpointError on a non-2xx answer; a generic Error on
+   *   timeout, network failure or an unreadable answer.
    */
-  async refreshToken(refreshToken: string): Promise<RefreshResult> {
+  async refreshToken(refreshToken: string, timeoutMs?: number): Promise<RefreshResult> {
     const tokenUrl = new URL(OIDC_ENDPOINTS.token, this.issuer);
 
     const { headers, body } = this.tokenRequest({
@@ -209,20 +236,31 @@ export class IdentityClient {
       refresh_token: refreshToken,
     });
 
-    const response = await fetch(tokenUrl, { method: 'POST', headers, body });
+    const response = await fetch(tokenUrl, {
+      method: 'POST',
+      headers,
+      body,
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+    });
 
     if (!response.ok) {
-      const errorBody = await response.text();
-      // statusCode tells a refused refresh (re-authenticate) from an
-      // unreachable Identity (network errors throw without it).
-      const err = new Error(`Token refresh failed: ${response.status} - ${errorBody}`) as Error & {
-        statusCode: number;
-      };
-      err.statusCode = response.status;
-      throw err;
+      let oauthError: string | undefined;
+      try {
+        const { error } = (await response.json()) as { error?: unknown };
+        if (typeof error === 'string' && /^[a-z_]{1,64}$/.test(error)) oauthError = error;
+      } catch {
+        // body wasn't JSON; the status is all there is
+      }
+      throw new TokenEndpointError(response.status, oauthError);
     }
 
-    const tokens = (await response.json()) as TokenResponse;
+    let tokens: TokenResponse;
+    try {
+      tokens = (await response.json()) as TokenResponse;
+    } catch {
+      // A JSON parse error quotes the body, which may hold tokens.
+      throw new Error('Token refresh failed: unreadable response');
+    }
 
     return {
       idToken: tokens.id_token,
