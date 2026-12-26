@@ -31,6 +31,8 @@ const ASK_TIMEOUT_MS = 5000;
 const REMEMBER_SECONDS = { confirmed: 30, refused: 3600, failed: GRACE_SECONDS } as const;
 const MEMORY_LIMIT = 10_000;
 const REFRESH_COOKIE_SECONDS = 7 * 86400;
+// A sign-out outlasts every cookie a late response can bring back. The extra day covers how late it is.
+const SIGN_OUT_SECONDS = REFRESH_COOKIE_SECONDS + SESSION_MAX_SECONDS;
 
 export interface SessionRecheckConfig extends AuthCookieOptions {
   issuer: string;
@@ -174,15 +176,15 @@ export function createSessionRecheckCore(config: SessionRecheckConfig) {
 
   const anyEnded = (ids: string[]) => ids.some((id) => isMarked(sessionKey(id)));
 
-  /** Mark every copy of the session, for as long as the longest of them can run. */
+  /** Mark every copy of the session, for as long as its cookies can last. */
   async function endSession(sessionToken: string | null, refreshToken: string | null): Promise<void> {
-    const day = seconds() + SESSION_MAX_SECONDS;
+    const end = seconds() + SIGN_OUT_SECONDS;
     // First, before anything is awaited.
-    for (const id of idsOf(undefined, null, refreshToken)) markEnded(sessionKey(id), day);
+    for (const id of idsOf(undefined, null, refreshToken)) markEnded(sessionKey(id), end);
     const read = sessionToken ? await readSessionToken(sessionToken, sessionConfig, now()) : null;
     if (!read) return;
     const { session_end: sessionEnd, exp } = read.session;
-    const until = Math.max(typeof sessionEnd === 'number' ? sessionEnd : exp, day);
+    const until = Math.max(typeof sessionEnd === 'number' ? sessionEnd : exp, end);
     for (const id of idsOf(read.session, sessionToken, refreshToken)) markEnded(sessionKey(id), until);
   }
 

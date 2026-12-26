@@ -1237,8 +1237,9 @@ describe.each([
     );
     it.each(matrix)('MATRIX: a session %s, a late %s, a sign-out known by %s', async (session, late, known) => {
       for (const returned of [{ refresh_token: REFRESH }, {}]) {
-        // Straight away, and once a refresh token is no longer remembered.
-        for (const later of [0, 2 * 3600]) {
+        // Straight away, once a refused refresh token is no longer remembered, and
+        // when only the refresh cookie, which lasts 7 days, is still good.
+        for (const later of [0, 2 * 3600, 6 * 86400]) {
           app = await make();
           setTime(0);
           answer = confirms(USER, returned);

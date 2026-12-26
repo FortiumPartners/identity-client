@@ -225,13 +225,13 @@ A token issued before adoption keeps its own expiry, up to 24 hours. It is re-ch
 
 A person stays signed in through an Identity outage until `session_end`. In each process the re-check asks at most once per refresh token per 30 seconds, and remembers a refusal for an hour. `/auth/refresh` shares that memory, so a remembered refusal or failure is answered without asking. It does ask again after a confirmation, because it needs fresh tokens and runs `authorize`. The renewal inside `/auth/widget-token` shares the memory the same way.
 
-**Sign-out.** `/logout`, `/switch-account`, a refusal by the re-check, and a refusal or `authorize` error in `/auth/refresh` mark the session as ended, so a request that was already under way cannot sign the browser in again. That memory is per process: **an app running more than one instance needs its own signed-out list on `session_id`** (check it where the app reads the session, on every request).
+**Sign-out.** `/logout`, `/switch-account`, a refusal by the re-check, and a refusal or `authorize` error in `/auth/refresh` mark the session as ended, so a request that was already under way cannot sign the browser in again. It does not reach a session token sent as `Authorization: Bearer`, which works until it expires, within an hour. That memory is per process: **an app running more than one instance needs its own signed-out list on `session_id`** (check it where the app reads the session, on every request).
 
 ### Things to know
 
 - **The `authorize` hook does not run on a re-check.** It runs at sign-in and on `/auth/refresh`.
 - **Claims.** Tokens gain `session_end` and `session_id`. Neither `authorize` nor anything else you return can set them. Do not re-sign a session with `createSessionToken`: the copy gets a new expiry but keeps the old `session_end`, and is no longer re-checked after it.
-- **Signed-out lists.** `session_id` names one sign-in and is the same in every copy of its session, across re-checks and `/auth/refresh`, with or without the session cookie. It is derived from a hash of the refresh token.
+- **Signed-out lists.** `session_id` names one sign-in and is the same in every copy of its session, across re-checks and `/auth/refresh`, with or without the session cookie. It is derived from a hash of the refresh token, which Identity does not rotate during a sign-in. A sign-in with no refresh token gets a random one.
 - **`beforeRecheck(req, session, token)`** (option of `createSessionRecheck`) is called when a session is due, with the session and token as they arrived. Returning `false` leaves the request unchanged, so an expired token stays expired.
 - **Rate limits.** Every re-check is a token request to Identity.
 

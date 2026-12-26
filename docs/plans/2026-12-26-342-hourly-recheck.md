@@ -23,7 +23,7 @@ createIdentityRouter({ ...identityOptions, sessionRecheck: recheck }) // turns o
 
 With `sessionRecheck` set, a session token carries `iat` (the last time Identity confirmed the person), `exp` = the earlier of `iat` + 3600 and the session end, and a new claim `session_end` (sign-in, or a `POST /refresh`, plus `sessionExpiresIn`, at most 24 hours). The session cookie's max age runs to `session_end`, so the expired token still reaches the hook.
 
-It also carries `session_id`, a UUID that names one sign-in (derived from a hash of its refresh token, or random when there is none), so an app can keep a signed-out list:
+It also carries `session_id`, a UUID that names one sign-in (derived from a hash of its refresh token, or random when Identity gave none), so an app can keep a signed-out list:
 
 - The callback mints it, only when `sessionRecheck` is set. Without it, tokens are minted exactly as today.
 - A re-check keeps it, in the confirmed and the 30-second case. A token from before adoption gets one at its first re-check.
@@ -36,7 +36,7 @@ It also carries `session_id`, a UUID that names one sign-in (derived from a hash
 2. Token still valid and `iat` under an hour old: do nothing.
 3. Past `session_end`: do nothing; the app's own check refuses the expired token. A token from before adoption has no `session_end`; its `exp` stands in, and it is re-checked once its `iat` is an hour old.
 4. No refresh cookie: do nothing. The token has expired, so the app refuses it.
-5. Ask Identity with the refresh token (5 second timeout). Requests in one process that hold the same refresh token share the call AND its outcome: a refusal is remembered for an hour, a failure for 30 seconds. The memory is bounded and keyed on a hash of the token. After the call, both sign-out marks are checked again, and a session that ended while it was pending is treated as refused.
+5. Ask Identity with the refresh token (5 second timeout). Requests in one process that hold the same refresh token share the call AND its outcome: a refusal is remembered for an hour, a failure for 30 seconds. The memory is bounded and keyed on a hash of the token. After the call, the sign-out marks are checked again, and a session that ended while it was pending is treated as refused.
 6. **Confirmed** (an ID token that validates and names the session's `fortiumUserId`): re-sign the same payload with a new `iat` and `exp` and the same `session_end`. Set the session cookie, the library's access token cookie and, if one came back, the refresh token. Swap the new token into the request so app code reads it: plain in `req.signedCookies` (Express), signed in `request.cookies` (Fastify).
 7. **Refused** (400 `invalid_grant`, or a valid ID token naming someone else): clear every auth cookie and remove the session from the request. The app sees a signed-out person.
 8. **Could not ask** (network error, timeout, 429, 5xx, other 4xx, signing keys unavailable, an ID token missing or invalid): keep honouring the person, never past `session_end`. Re-sign the same payload with the ORIGINAL `iat` and `exp` = the time of the failure + 40 seconds: the failure is remembered for 30, and the token lives at least 10 seconds past that, so a request late in the window does not get a token about to expire. Log one warning, never an error, with no token in it.
@@ -57,8 +57,10 @@ Limit: a token minted before the app adopts this has up to 24 hours left and cou
 
 A request that is already under way when the person signs out must not sign the browser in again.
 
-- With `sessionRecheck` set, `POST /logout`, `GET /logout`, `GET /switch-account`, a refusal in `/refresh` and an `authorize` hook error in `/refresh` mark the session as ended in the shared memory: by `session_id` for 24 hours, the longest any copy of the session can still run (a token from before adoption can run longer, and then until its `exp`), and by refresh token hash as a remembered refusal (an hour). The id is read from a session cookie with a valid signature, expired or not. A token from before adoption has none, so it is also marked by a hash of the token itself. Limit, for the first day after adoption: a sign-out that carries such a token without its refresh cookie does not cover a copy that a re-check had already renewed. A refusal by the hook marks the `session_id` too, because it drops the cookies before a sign-out route can read them.
+- With `sessionRecheck` set, `POST /logout`, `GET /logout`, `GET /switch-account`, a refusal in `/refresh` and an `authorize` hook error in `/refresh` mark the session as ended in the shared memory: by `session_id` for 8 days, a day longer than the refresh cookie lasts, because a late response can bring that cookie back (a token from before adoption that runs longer is marked until its `exp`), and by refresh token hash as a remembered refusal (an hour). The id is read from a session cookie with a valid signature, expired or not. A token from before adoption has none, so it is also marked by a hash of the token itself. A refusal by the hook marks the `session_id` too, because it drops the cookies before a sign-out route can read them.
 - Every copy of a session carries the same `session_id`, and it can be worked out from either cookie, so a sign-out that arrives with only one of them covers them all.
+- Limit (https://github.com/FortiumPartners/identity-client/issues/44): that needs both cookies to come from one sign-in made after adoption. With a token from before adoption, or cookies left from two sign-ins of the same person, a sign-out covers what its own cookies name. A browser sends both cookies, so its own sign-out covers both.
+- A sign-out does not reach a session token sent as `Authorization: Bearer`: it works until its `exp`, at most an hour (a day for one from before adoption).
 - The hook checks the ids of both cookies on every request, and again after the token call. `/refresh` and `/widget-token` check after their own calls, before they set cookies.
 - A full memory drops confirmations and failures before it drops a sign-out.
 - The memory is per process. An app running more than one instance needs its own signed-out list on `session_id` for this case.
@@ -90,13 +92,13 @@ Without `sessionRecheck`, `/refresh` behaves as described above.
 
 ## Needed in Identity before the first app adopts
 
-- Identity must not rotate the refresh token of a client with a secret while its grant lasts, so that calls from several processes are safe. It does not today.
+- Identity must not rotate the refresh token of a client with a secret while its grant lasts, so that calls from several processes are safe, and because `session_id` is derived from that token. It does not today.
 - "refresh token not found" on a renewal must not log at error level. It becomes the normal answer after a suspension or sign-out.
 - The token endpoint's rate limit needs room for the re-checks.
 
 ## Not in this change
 
-- Revoking the refresh token at sign-out: next version. Until then a copy of a refresh token still works at `/refresh` after a sign-out, in a process that did not see the sign-out. The session it gives carries the same `session_id`, so an app's signed-out list refuses it. The refresh cookie's format does not change: apps read it themselves.
+- Revoking the refresh token at sign-out: next version. Until then a copy of a refresh token still works at `/refresh` after a sign-out, in a process that did not see the sign-out, or once the 8 days are over. The session it gives carries the same `session_id`, so an app's signed-out list refuses it. The refresh cookie's format does not change: apps read it themselves.
 - Cookies an app sets through `extraCookies`: a re-check does not renew them.
 - A person idle for more than 24 hours signs in again, as today.
 - A second service that reads the same cookie: it must add the hook too, or accept that it cannot renew the token.
@@ -115,7 +117,7 @@ Without `sessionRecheck`, `/refresh` behaves as described above.
 | REFRESH-MEMORY | 50 `/refresh` calls with a failing Identity make one call. A refusal seen by `/refresh` makes the next re-check refuse with no call, and the reverse. A confirmation is not reused by `/refresh`. |
 | ID-STABLE | `session_id` is the same after sign-in, a re-check, and a `/refresh` with an expired session cookie or none. |
 | ID-NEW | `/refresh` with another person's session cookie gives the refresh token's own `session_id`. |
-| MATRIX | Every session (from a sign-in, from before adoption, from a `/refresh` with no session cookie), every late response (re-check, `/refresh` with and without the session cookie, `/widget-token`) and every sign-out (both cookies, either one) ends signed out, at once and two hours later. |
+| MATRIX | Every session (from a sign-in, from before adoption, from a `/refresh` with no session cookie), every late response (re-check, `/refresh` with and without the session cookie, `/widget-token`) and every sign-out (both cookies, either one) ends signed out, at once, two hours later and six days later. |
 | ID-RESERVED | An `authorize` hook returning `session_id` or `session_end` changes neither. |
 | SIGN-OUT | Sign-out while the token call is pending, and after the re-check but before a slow handler answers: the next request with the resurrected cookies is refused. The same for switch-account, and a second person can sign in. An `authorize` error in `/refresh` holds against a remembered confirmation. `/refresh` and `/widget-token` pending at sign-out set nothing. A full memory keeps sign-outs. |
 | WIDGET-MEMORY | 20 `/widget-token` calls with a failing Identity make one call. A remembered refusal or failure answers with no call, and its own refusal is seen by the next re-check. |
