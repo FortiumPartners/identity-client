@@ -12,7 +12,7 @@ import { authCookies, createSessionRecheckCore } from '@fortium/identity-client'
 export function createSessionRecheck(opts) {
     const core = createSessionRecheckCore(opts);
     const { names, attributes } = authCookies(opts);
-    const warnOn = (request) => (details) => request.log.warn(details, 'session re-check could not ask Identity');
+    const logOn = (request) => (level, message, details) => request.log[level](details, message);
     const hook = async (request, reply) => {
         // Failing loudly: a hook added ahead of the cookie parser would otherwise check nothing.
         if (!request.cookies) {
@@ -29,7 +29,7 @@ export function createSessionRecheck(opts) {
             sessionToken: unsign(names.authToken),
             refreshToken: unsign(names.refreshToken),
             mayRenew: opts.beforeRecheck && ((session, token) => opts.beforeRecheck(request, session, token)),
-            warn: warnOn(request),
+            log: logOn(request),
         });
         if (result.action === 'renew') {
             for (const { name, value, maxAge } of result.cookies) {
@@ -49,6 +49,6 @@ export function createSessionRecheck(opts) {
         mintSession: core.mint,
         end: core.end,
         isEnded: core.isEnded,
-        refresh: (request, refreshToken) => core.refresh(refreshToken, warnOn(request)),
+        refresh: (request, refreshToken, caller) => core.refresh(refreshToken, caller, logOn(request)),
     });
 }

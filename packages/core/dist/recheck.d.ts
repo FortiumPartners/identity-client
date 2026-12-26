@@ -44,13 +44,24 @@ export type RecheckResult = {
     action: 'refuse';
     clear: string[];
 };
+/** Where the re-check's log lines go. They hold no token, secret or response body. */
+export type RecheckLog = (level: 'info' | 'warn', message: string, details: Record<string, unknown>) => void;
+/** Who a renewal is for, for its log line. */
+interface AskedFor {
+    subjectUserId?: string;
+    audience?: string;
+}
+/** The user id, or the session token to read it from. */
+export type RefreshCaller = AskedFor & {
+    sessionToken?: string | null;
+};
 export interface RecheckInput {
     sessionToken: string | null;
     refreshToken: string | null;
     /** False leaves the request as it is. */
     mayRenew?: (session: SessionPayload, token: string) => boolean | Promise<boolean>;
-    /** Called once for each call to Identity that could not be completed. */
-    warn: (details: Record<string, unknown>) => void;
+    /** Called once for each refusal, and for each call to Identity that could not be completed. */
+    log: RecheckLog;
 }
 /** The answer as POST /refresh needs it. */
 export type RefreshAnswer = {
@@ -75,7 +86,7 @@ export declare function createSessionRecheckCore(config: SessionRecheckConfig): 
      * not reused, a remembered refusal or failure is, and its own answer is
      * remembered for the re-check.
      */
-    refresh(refreshToken: string, warn: RecheckInput["warn"]): Promise<RefreshAnswer>;
+    refresh(refreshToken: string, { sessionToken, ...askedFor }: RefreshCaller, log: RecheckLog): Promise<RefreshAnswer>;
     /**
      * The person signed out, or was refused: remember it, so that a request
      * already under way cannot bring the session back. The session token is
@@ -84,5 +95,6 @@ export declare function createSessionRecheckCore(config: SessionRecheckConfig): 
     end(sessionToken: string | null, refreshToken: string | null): Promise<void>;
     /** Whether end() was told about this session, by either cookie. */
     isEnded(sessionToken: string | null, refreshToken: string | null): Promise<boolean>;
-    check({ sessionToken, refreshToken, mayRenew, warn }: RecheckInput): Promise<RecheckResult>;
+    check({ sessionToken, refreshToken, mayRenew, log }: RecheckInput): Promise<RecheckResult>;
 };
+export {};

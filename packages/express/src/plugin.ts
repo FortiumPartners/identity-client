@@ -175,10 +175,9 @@ export function createIdentityRouter(opts: IdentityPluginOptions): Router {
     return { token: await createSessionToken(payload, sessionConfig), maxAge: 86400 }; // 24h
   }
 
-  // Helper: options for clearCookie (must include domain to clear cross-subdomain cookies)
-  const clearOpts = opts.cookieDomain
-    ? { path: '/', domain: opts.cookieDomain }
-    : { path: '/' };
+  // Helper: options for clearCookie. The attributes the cookies are set with: a browser
+  // ignores a cross-site clear without SameSite=None, and a clear with another domain.
+  const clearOpts = attributes;
 
   // Helper: read a signed cookie, return value or null
   function readSignedCookie(req: Request, name: string): string | null {
@@ -256,7 +255,10 @@ export function createIdentityRouter(opts: IdentityPluginOptions): Router {
     let claims: FortiumClaims | undefined;
     if (recheck) {
       // The re-check's memory, as POST /refresh: what it already knows is not asked again.
-      const answer = await recheck.refresh(req, refreshTokenValue);
+      const answer = await recheck.refresh(req, refreshTokenValue, {
+        subjectUserId: session.fortiumUserId,
+        audience,
+      });
       if (answer.kind === 'refused') return refusedByIdentity;
       if (answer.kind === 'failed') return identityUnavailable;
       ({ tokens, claims } = answer);
@@ -615,7 +617,7 @@ export function createIdentityRouter(opts: IdentityPluginOptions): Router {
     if (recheck) {
       // Shares the re-check's memory: after a refusal or a failure, repeating
       // this call does not repeat the call to Identity.
-      const answer = await recheck.refresh(req, refreshTokenValue);
+      const answer = await recheck.refresh(req, refreshTokenValue, { sessionToken: sessionCookie });
       if (answer.kind === 'refused') return ended();
       if (answer.kind === 'failed') return unavailable();
       ({ tokens, claims } = answer);

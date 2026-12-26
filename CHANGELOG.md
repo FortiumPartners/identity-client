@@ -4,6 +4,20 @@ All notable changes to `@fortium/identity-client`, `@fortium/identity-client/exp
 
 Format follows [Keep a Changelog](https://keepachangelog.com/). This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.9.1] — 2026-12-26
+
+Core, Express and Fastify all move to 1.9.1.
+
+### Fixed
+
+- **Fastify: each route answers once.** `/login`, `/callback`, `/me`, `/logout` and `/switch-account` sent their answer without returning it. In an app with an async `onSend` or `preSerialization` hook, Fastify could send a second, empty answer, logged as `ERR_HTTP_HEADERS_SENT`. With a slow hook the browser could get the empty one. (#42)
+- **Cookies are cleared with every attribute they were set with.** A browser may ignore a cross-site clear without `SameSite=None; Secure`, so a Fastify app with `cookieSameSite: 'none'` could keep its cookies after a sign-out. (#40)
+- **With `sessionRecheck`, a sign-in Identity refuses leaves a log line** (`info`), with the user id when it is known. So does a refresh token that belongs to someone else (`warn`). The warning for a call that failed now has the user id on `/refresh` and `/widget-token`, and the audience on `/widget-token`. (#43)
+
+### Action for apps
+
+None.
+
 ## [1.9.0] — 2026-12-26
 
 Core, Express and Fastify all move to 1.9.0. Refs FortiumPartners/identity#342.

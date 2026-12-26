@@ -8,7 +8,7 @@
  *   app.use('/auth', createIdentityRouter({ ...identityOptions, sessionRecheck: recheck }));
  */
 import type { Request, Response, NextFunction } from 'express';
-import type { MintedSession, RefreshAnswer, SessionPayload } from '@fortium/identity-client';
+import type { MintedSession, RefreshAnswer, RefreshCaller, SessionPayload } from '@fortium/identity-client';
 import type { IdentityPluginOptions } from './plugin.js';
 export type SessionRecheckOptions = IdentityPluginOptions & {
     /**
@@ -26,7 +26,7 @@ export interface SessionRecheck {
     /** Used by createIdentityRouter's `sessionRecheck` option. */
     mintSession(payload: SessionPayload, refreshToken?: string | null, previousToken?: string | null): Promise<MintedSession>;
     /** Used by POST /refresh and /widget-token, so that they share the re-check's memory. */
-    refresh(req: Request, refreshToken: string): Promise<RefreshAnswer>;
+    refresh(req: Request, refreshToken: string, caller: RefreshCaller): Promise<RefreshAnswer>;
     /** Used by the sign-out routes and /refresh: remember that this session ended. */
     end(sessionToken: string | null, refreshToken: string | null): Promise<void>;
     /** Used before a route sets cookies, after it has awaited anything. */

@@ -8,7 +8,9 @@ export type {
   RecheckCookie,
   RecheckInput,
   RecheckResult,
+  RecheckLog,
   RefreshAnswer,
+  RefreshCaller,
 } from './recheck.js';
 export type { IdentityClientConfig, AuthorizationUrlOptions, TokenEndpointAuthMethod } from './identity-client.js';
 export { sanitizeLoginHint, LOGIN_HINT_MAX_LENGTH } from './login-hint.js';

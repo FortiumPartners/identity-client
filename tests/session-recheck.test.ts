@@ -152,10 +152,13 @@ interface AppConfig {
   /** Pass it to the plugin as sessionRecheck (default true). */
   mint?: boolean;
   options?: Record<string, unknown>;
+  /** Fastify only. */
+  onSend?: () => Promise<void>;
 }
 
 interface Reply {
   status: number;
+  location?: string;
   body: any;
   setCookies: string[];
   retryAfter?: string;
@@ -281,6 +284,7 @@ async function fastifyApp(config: AppConfig = {}): Promise<App> {
   const app = fastify({ logger: { level: 'debug', stream } });
   await app.register(fastifyCookie, { secret: COOKIE_SECRET });
   if (config.hook !== false) app.addHook('onRequest', recheck);
+  if (config.onSend) app.addHook('onSend', config.onSend);
   app.get('/app', async (request, reply) => {
     const bearer = request.headers.authorization?.replace('Bearer ', '');
     const raw = request.cookies[authName()];
@@ -309,6 +313,7 @@ async function fastifyApp(config: AppConfig = {}): Promise<App> {
       const set = res.headers['set-cookie'];
       return {
         status: res.statusCode,
+        location: res.headers.location as string | undefined,
         body: res.body.startsWith('{') ? JSON.parse(res.body) : res.body,
         setCookies: Array.isArray(set) ? set : set ? [set] : [],
         retryAfter: res.headers['retry-after'] as string | undefined,
@@ -1457,6 +1462,136 @@ describe.each([
       expect((await get(renewed)).status).toBe(401);
     });
   });
+
+  describe('REFUSAL-LOG', () => {
+    const post = (jar: Jar) => app.request('POST', '/auth/refresh', cookieHeader(jar));
+    const ours = () => logs.filter((line) => line.includes('session re-check')).map((line) => JSON.parse(line));
+    const INFO = framework === 'Express' ? 'info' : 30;
+    const WARN = framework === 'Express' ? 'warn' : 40;
+
+    it.each([
+      ['the hook', 61 * MIN, (jar: Jar) => get(jar), {}],
+      ['/refresh', MIN, post, {}],
+      ['/widget-token', 59 * MIN, (jar: Jar) => widget(jar), { audience: 'ideas-api' }],
+    ])('a refusal seen by %s is logged once, with the user id', async (_name, at, ask, extra) => {
+      const { jar } = await signIn(app);
+      answer = refuses;
+      setTime(at);
+      logs = [];
+      expect((await ask(jar)).status).toBe(401);
+      await ask(jar);
+      expect(ours()).toEqual([expect.objectContaining({ level: INFO, subjectUserId: USER, ...extra })]);
+      expect(tokenCalls).toBe(1);
+      expect(logs.join('')).not.toContain(REFRESH);
+    });
+
+    it.each([
+      ['/refresh', post, {}],
+      ['/widget-token', (jar: Jar) => widget(jar), { audience: 'ideas-api' }],
+    ])('a failure seen by %s names the user', async (_name, ask, extra) => {
+      const { jar } = await signIn(app);
+      answer = rateLimited;
+      setTime(59 * MIN);
+      logs = [];
+      expect((await ask(jar)).status).toBe(503);
+      expect(ours()).toEqual([
+        expect.objectContaining({ level: WARN, subjectUserId: USER, identityStatus: 429, ...extra }),
+      ]);
+    });
+
+    it('a refusal on /refresh with no session cookie is logged without a user id', async () => {
+      const { jar } = await signIn(app);
+      answer = refuses;
+      logs = [];
+      expect((await post({ refresh_token: jar.refresh_token })).status).toBe(401);
+      expect(ours()).toHaveLength(1);
+      expect(ours()[0]).not.toHaveProperty('subjectUserId');
+    });
+
+    it('a refresh token that names someone else is logged with both ids', async () => {
+      const { jar } = await signIn(app);
+      answer = confirms(OTHER);
+      setTime(61 * MIN);
+      logs = [];
+      expect((await get(jar)).status).toBe(401);
+      expect(ours()).toEqual([
+        expect.objectContaining({ level: WARN, subjectUserId: USER, refreshedUserId: OTHER }),
+      ]);
+    });
+  });
+
+  describe('CLEARING', () => {
+    const attributes = (line: string) =>
+      line
+        .split('; ')
+        .slice(1)
+        .filter((part) => !/^(Max-Age|Expires)=/.test(part))
+        .sort();
+
+    it.each([
+      ['POST /logout', 'POST', '/auth/logout', 4],
+      ['GET /logout', 'GET', '/auth/logout', 4],
+      ['GET /switch-account', 'GET', '/auth/switch-account', 6],
+      ['a refused /refresh', 'POST', '/auth/refresh', 4],
+      ['a /callback with no pending sign-in', 'GET', '/auth/callback?code=c&state=s', 5],
+    ] as const)('%s clears each cookie with the attributes it was set with', async (_name, method, url, count) => {
+      app = await make({ options: { cookieDomain: '.example.com', cookieSameSite: 'none' } });
+      const { jar, callback } = await signIn(app);
+      const expected = attributes(lineFor(callback, 'auth_token')!);
+      expect(expected).toContain(framework === 'Express' ? 'SameSite=Lax' : 'SameSite=None');
+      answer = refuses;
+      const cleared = (await app.request(method, url, cookieHeader(jar))).setCookies.filter(isClear);
+      expect(cleared).toHaveLength(count);
+      for (const line of cleared) expect(attributes(line)).toEqual(expected);
+    });
+  });
+
+  if (framework === 'Fastify') {
+    describe('ONE-ANSWER', () => {
+      // The first pass through the hook is the slow one, so a second answer would overtake it.
+      let sends: number;
+      const onSend = async () => {
+        if (sends++ === 0) await new Promise((resolve) => setTimeout(resolve, 30));
+      };
+      const landing = (reply: Reply) => reply.location ?? reply.body;
+
+      it.each([
+        ['GET /login', 'GET', '/auth/login', 302, /^https:\/\/identity\.example\.com\//],
+        ['GET /callback', 'GET', 'callback', 302, /^https:\/\/app\.test\/dashboard$/],
+        ['a failed GET /callback', 'GET', 'failed', 302, /error=callback_failed$/],
+        ['GET /me', 'GET', '/auth/me', 200, { user: { fortiumUserId: USER, email: EMAIL } }],
+        ['POST /refresh', 'POST', '/auth/refresh', 200, { success: true }],
+        ['POST /logout', 'POST', '/auth/logout', 200, { success: true, logoutUrl: expect.any(String) }],
+        ['GET /logout', 'GET', '/auth/logout', 302, /session\/end/],
+        ['GET /switch-account', 'GET', '/auth/switch-account', 302, /signout-and-retry/],
+      ] as const)('%s answers once when an onSend hook is slow', async (_name, method, url, status, expected) => {
+        sends = 1;
+        app = await make({ onSend });
+        const { jar } = await signIn(app);
+        let target: string = url;
+        let cookies = jar;
+        if (url === 'callback' || url === 'failed') {
+          const login = await app.request('GET', '/auth/login', cookieHeader(jar));
+          cookies = store(jar, login);
+          const state = /"state":"([^"]+)"/.exec(decodeURIComponent(cookies.oidc_state))![1];
+          target = `/auth/callback?code=c&state=${state}`;
+          if (url === 'failed') {
+            jest.spyOn(IdentityClient.prototype, 'exchangeCode').mockRejectedValue(new Error('exchange failed'));
+          }
+        }
+        logs = [];
+        sends = 0;
+        const res = await app.request(method, target, cookieHeader(cookies));
+        // Let a second answer arrive, if there is one.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(res.status).toBe(status);
+        if (expected instanceof RegExp) expect(landing(res)).toMatch(expected);
+        else expect(landing(res)).toEqual(expected);
+        expect(sends).toBe(1);
+        expect(logs.join('')).not.toContain('ERR_HTTP_HEADERS_SENT');
+      });
+    });
+  }
 
   describe('LEAK', () => {
     it('no log line holds a token, a secret or a response body', async () => {
