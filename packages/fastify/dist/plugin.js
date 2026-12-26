@@ -45,9 +45,9 @@ async function identityPluginImpl(app, opts) {
     }
     // Helper: the session token for a sign-in or a /refresh, and its cookie's
     // lifetime. `previousToken` is the request's current one (see sessionRecheck).
-    async function newSession(payload, previousToken) {
+    async function newSession(payload, refreshToken, previousToken) {
         if (opts.sessionRecheck)
-            return opts.sessionRecheck.mintSession(payload, previousToken);
+            return opts.sessionRecheck.mintSession(payload, refreshToken, previousToken);
         return { token: await createSessionToken(payload, sessionConfig), maxAge: 86400 }; // 24h
     }
     // Helper: options for clearCookie (must include domain to clear cross-subdomain cookies)
@@ -362,7 +362,7 @@ async function identityPluginImpl(app, opts) {
                 email: claims.email,
                 ...extraSessionData,
             };
-            const { token: sessionToken, maxAge: sessionMaxAge } = await newSession(sessionPayload);
+            const { token: sessionToken, maxAge: sessionMaxAge } = await newSession(sessionPayload, refreshToken);
             // A successful sign-in ends the guard.
             reply.clearCookie(LOGIN_GUARD_COOKIE, clearOpts);
             // Set cookies
@@ -476,7 +476,7 @@ async function identityPluginImpl(app, opts) {
                     email: claims.email,
                     ...extraSessionData,
                 };
-                const session = await newSession(sessionPayload, sessionCookie);
+                const session = await newSession(sessionPayload, refreshTokenValue, sessionCookie);
                 // A sign-out may have happened while this request waited.
                 if (await recheck?.isEnded(sessionCookie, refreshTokenValue))
                     return refused();

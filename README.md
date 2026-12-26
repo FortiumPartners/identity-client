@@ -231,7 +231,7 @@ A person stays signed in through an Identity outage until `session_end`. In each
 
 - **The `authorize` hook does not run on a re-check.** It runs at sign-in and on `/auth/refresh`.
 - **Claims.** Tokens gain `session_end` and `session_id`. Neither `authorize` nor anything else you return can set them. Do not re-sign a session with `createSessionToken`: the copy gets a new expiry but keeps the old `session_end`, and is no longer re-checked after it.
-- **Signed-out lists.** `session_id` names one sign-in and stays the same across re-checks. A copy of a refresh token sent to `/auth/refresh` without its session cookie gets a new `session_id`, so a list must also match the refresh token, until the version that revokes it at sign-out.
+- **Signed-out lists.** `session_id` names one sign-in and is the same in every copy of its session, across re-checks and `/auth/refresh`, with or without the session cookie. It is derived from a hash of the refresh token.
 - **`beforeRecheck(req, session, token)`** (option of `createSessionRecheck`) is called when a session is due, with the session and token as they arrived. Returning `false` leaves the request unchanged, so an expired token stays expired.
 - **Rate limits.** Every re-check is a token request to Identity.
 

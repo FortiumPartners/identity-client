@@ -28,7 +28,11 @@ export type SessionRecheckOptions = IdentityPluginOptions & {
 export interface SessionRecheck {
   (req: Request, res: Response, next: NextFunction): Promise<void>;
   /** Used by createIdentityRouter's `sessionRecheck` option. */
-  mintSession(payload: SessionPayload, previousToken?: string | null): Promise<MintedSession>;
+  mintSession(
+    payload: SessionPayload,
+    refreshToken?: string | null,
+    previousToken?: string | null,
+  ): Promise<MintedSession>;
   /** Used by POST /refresh and /widget-token, so that they share the re-check's memory. */
   refresh(req: Request, refreshToken: string): Promise<RefreshAnswer>;
   /** Used by the sign-out routes and /refresh: remember that this session ended. */

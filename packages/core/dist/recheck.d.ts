@@ -66,9 +66,10 @@ export declare function createSessionRecheckCore(config: SessionRecheckConfig): 
     /**
      * The session token for a sign-in, or for POST /refresh, which passes the
      * request's current one as `previousToken`: its session_id is kept when it
-     * is this app's, expired or not, and names the same person.
+     * is this app's, expired or not, and names the same person. Otherwise the id
+     * comes from `refreshToken`, and is random when there is none.
      */
-    mint(payload: SessionPayload, previousToken?: string | null): Promise<MintedSession>;
+    mint(payload: SessionPayload, refreshToken?: string | null, previousToken?: string | null): Promise<MintedSession>;
     /**
      * For POST /refresh and /widget-token, which need fresh tokens: a remembered confirmation is
      * not reused, a remembered refusal or failure is, and its own answer is
@@ -81,7 +82,7 @@ export declare function createSessionRecheckCore(config: SessionRecheckConfig): 
      * read when its signature is good, expired or not.
      */
     end(sessionToken: string | null, refreshToken: string | null): Promise<void>;
-    /** Whether end() was told about this session or this refresh token. */
+    /** Whether end() was told about this session, by either cookie. */
     isEnded(sessionToken: string | null, refreshToken: string | null): Promise<boolean>;
     check({ sessionToken, refreshToken, mayRenew, warn }: RecheckInput): Promise<RecheckResult>;
 };

@@ -1188,7 +1188,6 @@ describe.each([
       const resurrected = store(store(jar, out), await pending);
       expect(resurrected.auth_token).toBeDefined();
       expect((await get(resurrected)).status).toBe(401);
-      // The session itself is marked from then on, with or without that cookie.
       expect((await get(only(resurrected, 'auth_token'))).status).toBe(401);
     });
 
@@ -1210,6 +1209,53 @@ describe.each([
       expect((await get(resurrected)).status).toBe(401);
       // A valid UUID (version 8), for a list that checks.
       expect(claimsIn(second).session_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+    });
+
+    // Every way a sign-out can meet a response that reaches the browser after it.
+    const BOTH = ['auth_token', 'refresh_token'];
+    const SESSIONS: Record<string, () => Promise<Jar>> = {
+      'from a sign-in': async () => (await signIn(app)).jar,
+      'from before adoption': () => preAdoption(app),
+      'from a /refresh with no session cookie': async () => {
+        const { jar } = await signIn(app);
+        return store(jar, await refreshCall(only(jar, 'refresh_token')));
+      },
+    };
+    const LATE: Record<string, { at: number; call: (jar: Jar) => Promise<Reply> }> = {
+      're-check': { at: 61 * MIN, call: (jar) => get(jar) },
+      '/refresh': { at: 10 * MIN, call: (jar) => refreshCall(jar) },
+      '/refresh with no session cookie': { at: 10 * MIN, call: (jar) => refreshCall(only(jar, 'refresh_token')) },
+      '/widget-token': { at: 10 * MIN, call: (jar) => widget(jar) },
+    };
+    const matrix = Object.keys(SESSIONS).flatMap((session) =>
+      Object.keys(LATE).flatMap((late) =>
+        [BOTH, ['auth_token'], ['refresh_token']]
+          // Documented limit: nothing links a token from before adoption to its refresh token.
+          .filter((known) => session !== 'from before adoption' || known.includes('refresh_token'))
+          .map((known) => [session, late, known.join(' and ')] as const),
+      ),
+    );
+    it.each(matrix)('MATRIX: a session %s, a late %s, a sign-out known by %s', async (session, late, known) => {
+      for (const returned of [{ refresh_token: REFRESH }, {}]) {
+        // Straight away, and once a refresh token is no longer remembered.
+        for (const later of [0, 2 * 3600]) {
+          app = await make();
+          setTime(0);
+          answer = confirms(USER, returned);
+          const jar = await SESSIONS[session]();
+          setTime(LATE[late].at);
+          const response = await LATE[late].call(jar);
+          expect([late, response.status]).toEqual([late, 200]);
+          const names = known.split(' and ');
+          const out = await logout(Object.fromEntries(names.map((name) => [name, jar[name]])));
+          const resurrected = store(store(jar, out), response);
+          expect(cookiesSet(response)).not.toEqual([]);
+          setTime(LATE[late].at + 60 + later);
+          const statuses = [(await get(resurrected)).status, (await refreshCall(resurrected)).status];
+          if (resurrected.auth_token) statuses.push((await get(only(resurrected, 'auth_token'))).status);
+          expect([returned, later, ...statuses]).toEqual([returned, later, ...statuses.map(() => 401)]);
+        }
+      }
     });
 
     it('a /widget-token renewal pending at sign-out sets nothing', async () => {
@@ -1343,17 +1389,18 @@ describe.each([
       expect(claimsIn(next).session_id).toBe(claimsIn(jar).session_id);
     });
 
-    it('is new on a /refresh with no session cookie, or another person’s', async () => {
+    it('is the same on a /refresh with no session cookie, and new with another person’s', async () => {
       const { jar } = await signIn(app);
       const id = claimsIn(jar).session_id;
 
       const { auth_token: _dropped, ...without } = jar;
       const fresh = claimsIn(store(without, await post(without))).session_id;
       expect(fresh).toMatch(/^[0-9a-f-]{36}$/);
-      expect(fresh).not.toBe(id);
+      expect(fresh).toBe(id);
 
       answer = confirms(OTHER);
-      const other = claimsIn(store(jar, await post(jar)));
+      const mixed = { ...jar, refresh_token: app.sign('second-refresh') };
+      const other = claimsIn(store(mixed, await post(mixed)));
       expect(other.fortiumUserId).toBe(OTHER);
       expect(other.session_id).not.toBe(id);
     });

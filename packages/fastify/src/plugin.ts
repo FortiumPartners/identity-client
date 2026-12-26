@@ -169,8 +169,8 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
 
   // Helper: the session token for a sign-in or a /refresh, and its cookie's
   // lifetime. `previousToken` is the request's current one (see sessionRecheck).
-  async function newSession(payload: SessionPayload, previousToken?: string | null) {
-    if (opts.sessionRecheck) return opts.sessionRecheck.mintSession(payload, previousToken);
+  async function newSession(payload: SessionPayload, refreshToken?: string | null, previousToken?: string | null) {
+    if (opts.sessionRecheck) return opts.sessionRecheck.mintSession(payload, refreshToken, previousToken);
     return { token: await createSessionToken(payload, sessionConfig), maxAge: 86400 }; // 24h
   }
 
@@ -530,7 +530,7 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
         email: claims.email,
         ...extraSessionData,
       };
-      const { token: sessionToken, maxAge: sessionMaxAge } = await newSession(sessionPayload);
+      const { token: sessionToken, maxAge: sessionMaxAge } = await newSession(sessionPayload, refreshToken);
 
       // A successful sign-in ends the guard.
       reply.clearCookie(LOGIN_GUARD_COOKIE, clearOpts);
@@ -652,7 +652,7 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
           email: claims.email,
           ...extraSessionData,
         };
-        const session = await newSession(sessionPayload, sessionCookie);
+        const session = await newSession(sessionPayload, refreshTokenValue, sessionCookie);
         // A sign-out may have happened while this request waited.
         if (await recheck?.isEnded(sessionCookie, refreshTokenValue)) return refused();
 
