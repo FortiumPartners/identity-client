@@ -193,11 +193,19 @@ export function createSessionRecheckCore(config: SessionRecheckConfig) {
     subjectUserId: string | undefined,
     warn: RecheckInput['warn'],
   ): Promise<Answer> {
-    try {
+    // One deadline for both steps: checking the ID token can fetch the signing keys.
+    const deadline = AbortSignal.timeout(ASK_TIMEOUT_MS);
+    const late = new Promise<never>((_, reject) => {
+      deadline.addEventListener('abort', () => reject(deadline.reason), { once: true });
+    });
+    const confirm = async (): Promise<Answer> => {
       const tokens = await client.refreshToken(refreshToken, ASK_TIMEOUT_MS);
       if (!tokens.idToken) throw new Error('no ID token');
       const claims = await client.validateIdToken(tokens.idToken);
       return { kind: 'confirmed', at: seconds(), tokens, claims };
+    };
+    try {
+      return await Promise.race([confirm(), late]);
     } catch (err) {
       if (isRefusedGrant(err)) return { kind: 'refused', at: seconds() };
       // Never the message: a parser's or a network library's can quote what was sent or received.

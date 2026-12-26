@@ -36,7 +36,7 @@ It also carries `session_id`, a UUID that names one sign-in (derived from a hash
 2. Token still valid and `iat` under an hour old: do nothing.
 3. Past `session_end`: do nothing; the app's own check refuses the expired token. A token from before adoption has no `session_end`; its `exp` stands in, and it is re-checked once its `iat` is an hour old.
 4. No refresh cookie: do nothing. The token has expired, so the app refuses it.
-5. Ask Identity with the refresh token (5 second timeout). Checking the ID token it returns fetches Identity's signing keys when they are not cached, and `jose` gives up on that after 5 seconds of its own, so a request normally waits 10 seconds at most. Requests in one process that hold the same refresh token share the call AND its outcome: a refusal is remembered for an hour, a failure for 30 seconds. The memory is bounded and keyed on a hash of the token. After the call, the sign-out marks are checked again, and a session that ended while it was pending is treated as refused.
+5. Ask Identity with the refresh token (5 second timeout, which covers checking the ID token it returns too). Requests in one process that hold the same refresh token share the call AND its outcome: a refusal is remembered for an hour, a failure for 30 seconds. The memory is bounded and keyed on a hash of the token. After the call, the sign-out marks are checked again, and a session that ended while it was pending is treated as refused.
 6. **Confirmed** (an ID token that validates and names the session's `fortiumUserId`): re-sign the same payload with a new `iat` and `exp` and the same `session_end`. Set the session cookie, the library's access token cookie and, if one came back, the refresh token. Swap the new token into the request so app code reads it: plain in `req.signedCookies` (Express), signed in `request.cookies` (Fastify).
 7. **Refused** (400 `invalid_grant`, or a valid ID token naming someone else): clear every auth cookie and remove the session from the request. The app sees a signed-out person.
 8. **Could not ask** (network error, timeout, 429, 5xx, other 4xx, signing keys unavailable, an ID token missing or invalid): keep honouring the person, never past `session_end`. Re-sign the same payload with the ORIGINAL `iat` and `exp` = the time of the failure + 40 seconds: the failure is remembered for 30, and the token lives at least 10 seconds past that, so a request late in the window does not get a token about to expire. Log one warning, never an error, with no token in it.
@@ -51,7 +51,7 @@ It also carries `session_id`, a UUID that names one sign-in (derived from a hash
 | Replay a token issued during a failure | It lasts 40 seconds at most |
 | Replay the token from before the refusal | It expires within its hour |
 
-Limit: a token minted before the app adopts this has up to 24 hours left and could be used by someone who also drops the refresh cookie. That ends one day after adoption.
+Limit: a token minted before the app adopts this has up to `sessionExpiresIn` left (24 hours by default) and could be used by someone who also drops the refresh cookie. That ends when the last such token expires.
 
 ## Sign-out
 

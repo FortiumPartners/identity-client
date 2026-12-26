@@ -213,7 +213,7 @@ Nothing changes on a version bump: session tokens are minted as before, with no 
 
 Your own checks need no change: `verifySessionToken` works as before, and the renewed token is already in `req.signedCookies` (Express) or `request.cookies` (Fastify) by the time your code runs.
 
-A token issued before adoption keeps its own expiry, up to 24 hours. It is re-checked once it is an hour old, but someone who also drops the refresh cookie can use it until it expires. That ends one day after adoption.
+A token issued before adoption keeps its own expiry, `sessionExpiresIn` after sign-in (24 hours by default). It is re-checked once it is an hour old, but someone who also drops the refresh cookie can use it until it expires. That ends when the last such token expires.
 
 ### What the re-check does
 

@@ -110,12 +110,20 @@ export function createSessionRecheckCore(config) {
             markEnded(sessionKey(id), until);
     }
     async function askIdentity(refreshToken, subjectUserId, warn) {
-        try {
+        // One deadline for both steps: checking the ID token can fetch the signing keys.
+        const deadline = AbortSignal.timeout(ASK_TIMEOUT_MS);
+        const late = new Promise((_, reject) => {
+            deadline.addEventListener('abort', () => reject(deadline.reason), { once: true });
+        });
+        const confirm = async () => {
             const tokens = await client.refreshToken(refreshToken, ASK_TIMEOUT_MS);
             if (!tokens.idToken)
                 throw new Error('no ID token');
             const claims = await client.validateIdToken(tokens.idToken);
             return { kind: 'confirmed', at: seconds(), tokens, claims };
+        };
+        try {
+            return await Promise.race([confirm(), late]);
         }
         catch (err) {
             if (isRefusedGrant(err))

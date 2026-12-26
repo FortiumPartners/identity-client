@@ -86,6 +86,7 @@ const rateLimited: Answer = async () => json(429, { error: 'too_many_requests', 
 let answer: Answer;
 let tokenCalls: number;
 let jwksDown: boolean;
+let jwksSlow: boolean;
 
 /** Every way Identity can fail to answer. */
 const OUTAGES: Array<[string, () => void]> = [
@@ -122,6 +123,18 @@ const OUTAGES: Array<[string, () => void]> = [
     'signing keys unavailable',
     () => {
       jwksDown = true;
+      answer = confirms();
+    },
+  ],
+  [
+    'signing keys that arrive after the deadline',
+    () => {
+      jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+        const controller = new AbortController();
+        if (ms === 5000) setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), 100);
+        return controller.signal;
+      });
+      jwksSlow = true;
       answer = confirms();
     },
   ],
@@ -407,6 +420,7 @@ describe.each([
     arrived = 0;
     slowArrived = false;
     jwksDown = false;
+    jwksSlow = false;
     answer = confirms();
     cookiePrefix = '';
     signedOut.clear();
@@ -416,6 +430,7 @@ describe.each([
     }
     global.fetch = (async (input: unknown, init: RequestInit = {}) => {
       if (String(input).endsWith('/.well-known/jwks.json')) {
+        if (jwksSlow) await new Promise((resolve) => setTimeout(resolve, 300));
         return jwksDown ? json(500, {}) : json(200, { keys: [jwk] });
       }
       tokenCalls++;
@@ -852,7 +867,9 @@ describe.each([
       expect(store(jar, res)).toEqual({});
     });
 
-    it.each(OUTAGES.filter(([name]) => !['timeout', 'no ID token'].includes(name)))(
+    // Without sessionRecheck the route has no deadline of its own.
+    const notHere = ['timeout', 'no ID token', ...(mint ? [] : ['signing keys that arrive after the deadline'])];
+    it.each(OUTAGES.filter(([name]) => !notHere.includes(name)))(
       '%s keeps the cookies and answers 503',
       async (_name, fail) => {
         const { jar } = await signIn(app);
