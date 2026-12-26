@@ -13,7 +13,8 @@ export function createSessionRecheck(opts) {
     const cookieOptions = { cookiePrefix: opts.cookiePrefix, cookieDomain: opts.cookieDomain };
     const core = createSessionRecheckCore({ ...opts, ...cookieOptions, cookieSameSite: 'lax' });
     const { names, attributes } = authCookies(cookieOptions);
-    const log = (level, message, details) => console.log(JSON.stringify({ level, msg: message, ...details }));
+    const warn = (details) => console.log(JSON.stringify({ level: 'warn', msg: 'session re-check could not ask Identity', ...details }));
+    const refused = (details) => console.log(JSON.stringify({ level: 'info', msg: 'session re-check refused the sign-in', ...details }));
     async function apply(req, res) {
         const cookies = req.signedCookies;
         if (!cookies) {
@@ -23,7 +24,8 @@ export function createSessionRecheck(opts) {
             sessionToken: cookies[names.authToken] || null,
             refreshToken: cookies[names.refreshToken] || null,
             mayRenew: opts.beforeRecheck && ((session, token) => opts.beforeRecheck(req, session, token)),
-            log,
+            warn,
+            refused,
         });
         if (result.action === 'renew') {
             for (const { name, value, maxAge } of result.cookies) {
@@ -44,6 +46,6 @@ export function createSessionRecheck(opts) {
         mintSession: core.mint,
         end: core.end,
         isEnded: core.isEnded,
-        refresh: (_req, refreshToken, caller) => core.refresh(refreshToken, caller, log),
+        refresh: (_req, refreshToken, caller) => core.refresh(refreshToken, warn, caller, refused),
     });
 }

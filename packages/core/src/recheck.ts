@@ -66,25 +66,33 @@ export type RecheckResult =
   | { action: 'renew'; cookies: RecheckCookie[] }
   | { action: 'refuse'; clear: string[] };
 
-/** Where the re-check's log lines go. They hold no token, secret or response body. */
-export type RecheckLog = (level: 'info' | 'warn', message: string, details: Record<string, unknown>) => void;
+/** For a log line. Holds no token, secret or response body. */
+type Report = (details: Record<string, unknown>) => void;
 
-/** Who a renewal is for, for its log line. */
-interface AskedFor {
+/** Who a renewal is for, for its log line: the user id, or the session token to read it from. */
+export interface RefreshCaller {
+  sessionToken?: string | null;
   subjectUserId?: string;
   audience?: string;
 }
 
-/** The user id, or the session token to read it from. */
-export type RefreshCaller = AskedFor & { sessionToken?: string | null };
+/** What a call to Identity needs to report how it went. */
+interface Reporting {
+  subjectUserId?: string;
+  audience?: string;
+  warn: Report;
+  refused?: Report;
+}
 
 export interface RecheckInput {
   sessionToken: string | null;
   refreshToken: string | null;
   /** False leaves the request as it is. */
   mayRenew?: (session: SessionPayload, token: string) => boolean | Promise<boolean>;
-  /** Called once for each refusal, and for each call to Identity that could not be completed. */
-  log: RecheckLog;
+  /** Called once for each call to Identity that could not be completed. */
+  warn: Report;
+  /** Called once for each sign-in Identity refuses, and when the refresh token is another person's. */
+  refused?: Report;
 }
 
 /** What Identity said about one refresh token. `at` is epoch seconds. */
@@ -202,8 +210,7 @@ export function createSessionRecheckCore(config: SessionRecheckConfig) {
 
   async function askIdentity(
     refreshToken: string,
-    askedFor: AskedFor,
-    log: RecheckLog,
+    { subjectUserId, audience, warn, refused }: Reporting,
   ): Promise<Answer> {
     // One deadline for both steps: checking the ID token can fetch the signing keys.
     const deadline = AbortSignal.timeout(ASK_TIMEOUT_MS);
@@ -220,13 +227,14 @@ export function createSessionRecheckCore(config: SessionRecheckConfig) {
       return await Promise.race([confirm(), late]);
     } catch (err) {
       if (isRefusedGrant(err)) {
-        log('info', 'session re-check: Identity refused the sign-in', { ...askedFor });
+        refused?.({ subjectUserId, audience });
         return { kind: 'refused', at: seconds() };
       }
       // Never the message: a parser's or a network library's can quote what was sent or received.
       const { code, name } = err as { code?: unknown; name?: unknown };
-      log('warn', 'session re-check could not ask Identity', {
-        ...askedFor,
+      warn({
+        subjectUserId,
+        audience,
         identityStatus: err instanceof TokenEndpointError ? err.statusCode : undefined,
         oauthError: err instanceof TokenEndpointError ? err.oauthError : undefined,
         reason: typeof code === 'string' ? code : name,
@@ -240,8 +248,7 @@ export function createSessionRecheckCore(config: SessionRecheckConfig) {
   // refusal or a failure, and a pending call is shared either way).
   function ask(
     refreshToken: string,
-    askedFor: AskedFor,
-    log: RecheckLog,
+    reporting: Reporting,
     reuseConfirmation: boolean,
   ): Promise<Answer> {
     const key = refreshKey(refreshToken);
@@ -255,7 +262,7 @@ export function createSessionRecheckCore(config: SessionRecheckConfig) {
 
     memory.delete(key);
     makeRoom();
-    const entry: Remembered = { answer: askIdentity(refreshToken, askedFor, log) };
+    const entry: Remembered = { answer: askIdentity(refreshToken, reporting) };
     memory.set(key, entry);
     void entry.answer.then((answer) => {
       entry.until = answer.at + REMEMBER_SECONDS[answer.kind];
@@ -306,12 +313,14 @@ export function createSessionRecheckCore(config: SessionRecheckConfig) {
      */
     async refresh(
       refreshToken: string,
-      { sessionToken, ...askedFor }: RefreshCaller,
-      log: RecheckLog,
+      warn: Report,
+      caller: RefreshCaller = {},
+      refused?: Report,
     ): Promise<RefreshAnswer> {
+      const { sessionToken, audience } = caller;
       const read = sessionToken ? await readSessionToken(sessionToken, sessionConfig, now()) : null;
-      if (read) askedFor.subjectUserId = read.session.fortiumUserId;
-      const answer = await ask(refreshToken, askedFor, log, false);
+      const subjectUserId = read?.session.fortiumUserId ?? caller.subjectUserId;
+      const answer = await ask(refreshToken, { subjectUserId, audience, warn, refused }, false);
       return answer.kind === 'confirmed'
         ? { kind: 'confirmed', tokens: answer.tokens, claims: answer.claims }
         : { kind: answer.kind };
@@ -333,7 +342,7 @@ export function createSessionRecheckCore(config: SessionRecheckConfig) {
       return anyEnded(idsOf(read?.session, sessionToken, refreshToken));
     },
 
-    async check({ sessionToken, refreshToken, mayRenew, log }: RecheckInput): Promise<RecheckResult> {
+    async check({ sessionToken, refreshToken, mayRenew, warn, refused }: RecheckInput): Promise<RecheckResult> {
       if (!sessionToken) return { action: 'none' };
       const read = await readSessionToken(sessionToken, sessionConfig, now());
       if (!read) return { action: 'none' };
@@ -353,17 +362,14 @@ export function createSessionRecheckCore(config: SessionRecheckConfig) {
       if (!refreshToken) return { action: 'none' };
       if (mayRenew && (await mayRenew(session, sessionToken)) === false) return { action: 'none' };
 
-      const answer = await ask(refreshToken, { subjectUserId: session.fortiumUserId }, log, true);
+      const answer = await ask(refreshToken, { subjectUserId: session.fortiumUserId, warn, refused }, true);
 
       if (
         answer.kind === 'refused' ||
         (answer.kind === 'confirmed' && answer.claims.fortium_user_id !== session.fortiumUserId)
       ) {
         if (answer.kind === 'confirmed') {
-          log('warn', 'session re-check: the refresh token belongs to another person', {
-            subjectUserId: session.fortiumUserId,
-            refreshedUserId: answer.claims.fortium_user_id,
-          });
+          refused?.({ subjectUserId: session.fortiumUserId, refreshedUserId: answer.claims.fortium_user_id });
         }
         // Here, because the caller drops the cookies before a sign-out route can read them.
         // A refresh token that names another person is that person's: leave it alone.

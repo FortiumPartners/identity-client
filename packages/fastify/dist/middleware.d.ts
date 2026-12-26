@@ -27,4 +27,4 @@ declare module 'fastify' {
  * Creates a Fastify preHandler that validates the session JWT.
  * Checks signed cookie first, then Authorization: Bearer header.
  */
-export declare function requireAuth(opts: RequireAuthOptions): (request: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply | void>;
+export declare function requireAuth(opts: RequireAuthOptions): (request: FastifyRequest, reply: FastifyReply) => Promise<void>;

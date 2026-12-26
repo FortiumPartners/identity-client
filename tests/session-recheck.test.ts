@@ -23,6 +23,7 @@ import { createSessionRecheck as createFastifyRecheck } from '../packages/fastif
 import { createIdentityRouter } from '../packages/express/src/plugin.js';
 import { createSessionRecheck as createExpressRecheck } from '../packages/express/src/recheck.js';
 import { IdentityClient, TokenEndpointError } from '../packages/core/src/identity-client.js';
+import { createSessionRecheckCore } from '../packages/core/src/recheck.js';
 import { createSessionToken, verifySessionToken } from '../packages/core/src/session.js';
 import type { FortiumClaims } from '../packages/core/src/types.js';
 
@@ -1515,7 +1516,7 @@ describe.each([
       logs = [];
       expect((await get(jar)).status).toBe(401);
       expect(ours()).toEqual([
-        expect.objectContaining({ level: WARN, subjectUserId: USER, refreshedUserId: OTHER }),
+        expect.objectContaining({ level: INFO, subjectUserId: USER, refreshedUserId: OTHER }),
       ]);
     });
   });
@@ -1643,6 +1644,29 @@ describe('refreshToken() errors', () => {
     global.fetch = (async () => new Response(`${BODY_MARKER} not json`, { status: 200 })) as typeof fetch;
     const err = await client.refreshToken(REFRESH).catch((e) => e);
     expect(err.message).toBe('Token refresh failed: unreadable response');
+  });
+});
+
+describe('createSessionRecheckCore called as in 1.9.0, with only `warn`', () => {
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  it('answers a refusal, and reports a failure to `warn`', async () => {
+    const core = createSessionRecheckCore({
+      issuer: ISSUER,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      jwtSecret: JWT_SECRET,
+      sessionIssuer: 'gateway',
+    });
+    const warned: unknown[] = [];
+    const warn = (details: Record<string, unknown>) => void warned.push(details);
+    global.fetch = (async () => json(400, { error: 'invalid_grant' })) as typeof fetch;
+    expect(await core.refresh('one', warn)).toEqual({ kind: 'refused' });
+    global.fetch = (async () => json(429, {})) as typeof fetch;
+    expect(await core.refresh('two', warn)).toEqual({ kind: 'failed' });
+    expect(warned).toEqual([expect.objectContaining({ identityStatus: 429 })]);
   });
 });
 

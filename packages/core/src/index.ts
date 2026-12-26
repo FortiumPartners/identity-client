@@ -8,7 +8,6 @@ export type {
   RecheckCookie,
   RecheckInput,
   RecheckResult,
-  RecheckLog,
   RefreshAnswer,
   RefreshCaller,
 } from './recheck.js';

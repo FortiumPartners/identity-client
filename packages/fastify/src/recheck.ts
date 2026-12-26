@@ -11,7 +11,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import '@fastify/cookie'; // Type augmentations for cookies
 import { authCookies, createSessionRecheckCore } from '@fortium/identity-client';
-import type { MintedSession, RecheckLog, RefreshAnswer, RefreshCaller, SessionPayload } from '@fortium/identity-client';
+import type { MintedSession, RefreshAnswer, RefreshCaller, SessionPayload } from '@fortium/identity-client';
 import type { IdentityPluginOptions } from './plugin.js';
 
 export type SessionRecheckOptions = IdentityPluginOptions & {
@@ -35,7 +35,7 @@ export interface SessionRecheck {
     previousToken?: string | null,
   ): Promise<MintedSession>;
   /** Used by POST /refresh and /widget-token, so that they share the re-check's memory. */
-  refresh(request: FastifyRequest, refreshToken: string, caller: RefreshCaller): Promise<RefreshAnswer>;
+  refresh(request: FastifyRequest, refreshToken: string, caller?: RefreshCaller): Promise<RefreshAnswer>;
   /** Used by the sign-out routes and /refresh: remember that this session ended. */
   end(sessionToken: string | null, refreshToken: string | null): Promise<void>;
   /** Used before a route sets cookies, after it has awaited anything. */
@@ -46,10 +46,10 @@ export function createSessionRecheck(opts: SessionRecheckOptions): SessionRechec
   const core = createSessionRecheckCore(opts);
   const { names, attributes } = authCookies(opts);
 
-  const logOn =
-    (request: FastifyRequest): RecheckLog =>
-    (level, message, details) =>
-      request.log[level](details, message);
+  const warnOn = (request: FastifyRequest) => (details: Record<string, unknown>) =>
+    request.log.warn(details, 'session re-check could not ask Identity');
+  const refusedOn = (request: FastifyRequest) => (details: Record<string, unknown>) =>
+    request.log.info(details, 'session re-check refused the sign-in');
 
   const hook = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     // Failing loudly: a hook added ahead of the cookie parser would otherwise check nothing.
@@ -67,7 +67,8 @@ export function createSessionRecheck(opts: SessionRecheckOptions): SessionRechec
       sessionToken: unsign(names.authToken),
       refreshToken: unsign(names.refreshToken),
       mayRenew: opts.beforeRecheck && ((session, token) => opts.beforeRecheck!(request, session, token)),
-      log: logOn(request),
+      warn: warnOn(request),
+      refused: refusedOn(request),
     });
 
     if (result.action === 'renew') {
@@ -88,7 +89,7 @@ export function createSessionRecheck(opts: SessionRecheckOptions): SessionRechec
     mintSession: core.mint,
     end: core.end,
     isEnded: core.isEnded,
-    refresh: (request: FastifyRequest, refreshToken: string, caller: RefreshCaller) =>
-      core.refresh(refreshToken, caller, logOn(request)),
+    refresh: (request: FastifyRequest, refreshToken: string, caller?: RefreshCaller) =>
+      core.refresh(refreshToken, warnOn(request), caller, refusedOn(request)),
   });
 }

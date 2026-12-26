@@ -39,7 +39,7 @@ export function requireAuth(opts: RequireAuthOptions) {
   };
   const cookie = opts.cookieName || 'auth_token';
 
-  return async function authenticate(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | void> {
+  return async function authenticate(request: FastifyRequest, reply: FastifyReply): Promise<void> {
     let token: string | undefined;
 
     // Try Authorization header first

@@ -27,7 +27,7 @@ export interface SessionRecheck {
     /** Used by identityPlugin's `sessionRecheck` option. */
     mintSession(payload: SessionPayload, refreshToken?: string | null, previousToken?: string | null): Promise<MintedSession>;
     /** Used by POST /refresh and /widget-token, so that they share the re-check's memory. */
-    refresh(request: FastifyRequest, refreshToken: string, caller: RefreshCaller): Promise<RefreshAnswer>;
+    refresh(request: FastifyRequest, refreshToken: string, caller?: RefreshCaller): Promise<RefreshAnswer>;
     /** Used by the sign-out routes and /refresh: remember that this session ended. */
     end(sessionToken: string | null, refreshToken: string | null): Promise<void>;
     /** Used before a route sets cookies, after it has awaited anything. */

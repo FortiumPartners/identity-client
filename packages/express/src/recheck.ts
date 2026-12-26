@@ -10,7 +10,7 @@
 
 import type { Request, Response, NextFunction } from 'express';
 import { authCookies, createSessionRecheckCore } from '@fortium/identity-client';
-import type { MintedSession, RecheckLog, RefreshAnswer, RefreshCaller, SessionPayload } from '@fortium/identity-client';
+import type { MintedSession, RefreshAnswer, RefreshCaller, SessionPayload } from '@fortium/identity-client';
 import type { IdentityPluginOptions } from './plugin.js';
 
 export type SessionRecheckOptions = IdentityPluginOptions & {
@@ -34,7 +34,7 @@ export interface SessionRecheck {
     previousToken?: string | null,
   ): Promise<MintedSession>;
   /** Used by POST /refresh and /widget-token, so that they share the re-check's memory. */
-  refresh(req: Request, refreshToken: string, caller: RefreshCaller): Promise<RefreshAnswer>;
+  refresh(req: Request, refreshToken: string, caller?: RefreshCaller): Promise<RefreshAnswer>;
   /** Used by the sign-out routes and /refresh: remember that this session ended. */
   end(sessionToken: string | null, refreshToken: string | null): Promise<void>;
   /** Used before a route sets cookies, after it has awaited anything. */
@@ -47,8 +47,10 @@ export function createSessionRecheck(opts: SessionRecheckOptions): SessionRechec
   const core = createSessionRecheckCore({ ...opts, ...cookieOptions, cookieSameSite: 'lax' });
   const { names, attributes } = authCookies(cookieOptions);
 
-  const log: RecheckLog = (level, message, details) =>
-    console.log(JSON.stringify({ level, msg: message, ...details }));
+  const warn = (details: Record<string, unknown>) =>
+    console.log(JSON.stringify({ level: 'warn', msg: 'session re-check could not ask Identity', ...details }));
+  const refused = (details: Record<string, unknown>) =>
+    console.log(JSON.stringify({ level: 'info', msg: 'session re-check refused the sign-in', ...details }));
 
   async function apply(req: Request, res: Response): Promise<void> {
     const cookies = req.signedCookies;
@@ -60,7 +62,8 @@ export function createSessionRecheck(opts: SessionRecheckOptions): SessionRechec
       sessionToken: cookies[names.authToken] || null,
       refreshToken: cookies[names.refreshToken] || null,
       mayRenew: opts.beforeRecheck && ((session, token) => opts.beforeRecheck!(req, session, token)),
-      log,
+      warn,
+      refused,
     });
 
     if (result.action === 'renew') {
@@ -84,7 +87,7 @@ export function createSessionRecheck(opts: SessionRecheckOptions): SessionRechec
     mintSession: core.mint,
     end: core.end,
     isEnded: core.isEnded,
-    refresh: (_req: Request, refreshToken: string, caller: RefreshCaller) =>
-      core.refresh(refreshToken, caller, log),
+    refresh: (_req: Request, refreshToken: string, caller?: RefreshCaller) =>
+      core.refresh(refreshToken, warn, caller, refused),
   });
 }

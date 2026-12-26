@@ -2,7 +2,7 @@ export { IdentityClient, ALLOWED_PROMPTS, TokenEndpointError, isRefusedGrant } f
 export { authCookies } from './cookies.js';
 export type { AuthCookieOptions } from './cookies.js';
 export { createSessionRecheckCore } from './recheck.js';
-export type { SessionRecheckConfig, MintedSession, RecheckCookie, RecheckInput, RecheckResult, RecheckLog, RefreshAnswer, RefreshCaller, } from './recheck.js';
+export type { SessionRecheckConfig, MintedSession, RecheckCookie, RecheckInput, RecheckResult, RefreshAnswer, RefreshCaller, } from './recheck.js';
 export type { IdentityClientConfig, AuthorizationUrlOptions, TokenEndpointAuthMethod } from './identity-client.js';
 export { sanitizeLoginHint, LOGIN_HINT_MAX_LENGTH } from './login-hint.js';
 export { sanitizeCallbackError, CALLBACK_ERROR_CODES } from './callback-error.js';
