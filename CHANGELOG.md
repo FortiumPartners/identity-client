@@ -4,6 +4,28 @@ All notable changes to `@fortium/identity-client`, `@fortium/identity-client/exp
 
 Format follows [Keep a Changelog](https://keepachangelog.com/). This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.9.0] — 2026-12-26
+
+Core, Express and Fastify all move to 1.9.0. Refs FortiumPartners/identity#342.
+
+### Added
+
+- **Hourly session re-check** (`createSessionRecheck`, Express and Fastify). With the plugin's `sessionRecheck` option set, a session token lasts one hour and is renewed only while Identity still stands behind the sign-in. See the README for how to adopt it. Without the option, tokens are minted as before.
+- **Claims `session_end` and `session_id`** on tokens minted with `sessionRecheck`.
+- **With `sessionRecheck`, a sign-out is remembered.** `/logout`, `/switch-account`, a refusal by the re-check, and a refusal or `authorize` error in `/refresh` mark the session as ended, so a request already under way cannot sign the browser in again. The memory is per process: an app running more than one instance needs its own signed-out list on `session_id`.
+- **Exports** in core: `createSessionRecheckCore`, `authCookies`, `TokenEndpointError`, `isRefusedGrant`, and `readSessionToken`, which tells an expired session token from an invalid one.
+
+### Changed
+
+- **`POST /refresh` no longer signs a person out when Identity cannot be asked.** It still does when Identity refuses the grant (`400 invalid_grant`), when the `authorize` hook fails, and when signing the session or an Express `extraCookies` hook throws. A network error, `429`, `5xx`, any other `4xx`, unavailable signing keys or an ID token that does not validate now keeps the cookies and answers `503 IDENTITY_UNAVAILABLE` with `Retry-After: 30`. Before, each of these cleared the cookies and answered `401`.
+- **`POST /refresh` validates the ID token once**, so `extraCookies` can no longer sign a person out when signing keys become unavailable.
+- **With `sessionRecheck`, `POST /refresh` and the renewal inside `/widget-token` share the re-check's memory.** That renewal now answers `503`, where it answered `401`, for a `4xx` other than `invalid_grant` or an ID token that is missing or does not validate, and it gives up after 5 seconds. A remembered refusal or failure is answered without a call to Identity, and an answer with no ID token counts as a failure (`503`).
+- **`refreshToken()` throws `TokenEndpointError`** on a non-2xx answer, with `statusCode` and `oauthError`. Its message no longer holds the response body, and an unreadable 2xx answer no longer quotes it.
+
+### Action for apps
+
+A version bump changes no session. A frontend that calls `/auth/refresh` should retry on `503` instead of sending the person to sign in. Code that read the response body from the `refreshToken()` error message should read `oauthError`.
+
 ## [1.8.1] — 2026-12-24
 
 Core, Express and Fastify all move to 1.8.1. Closes #35.

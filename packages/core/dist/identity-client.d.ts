@@ -21,6 +21,23 @@ export interface IdentityClientConfig {
      */
     tokenEndpointAuthMethod?: TokenEndpointAuthMethod;
 }
+/**
+ * A non-2xx answer from the token endpoint to a refresh. The message holds the
+ * status only, never the response body.
+ */
+export declare class TokenEndpointError extends Error {
+    readonly statusCode: number;
+    /** The body's `error` code (RFC 6749 section 5.2), when it has a well-formed one. */
+    readonly oauthError?: string | undefined;
+    constructor(statusCode: number, 
+    /** The body's `error` code (RFC 6749 section 5.2), when it has a well-formed one. */
+    oauthError?: string | undefined);
+}
+/**
+ * True only when Identity refused the grant: the sign-in has ended. Everything
+ * else (network, 429, 5xx, other 4xx) means it could not be asked.
+ */
+export declare function isRefusedGrant(err: unknown): boolean;
 /** Extra authorization request parameters for generateAuthorizationUrl. */
 export interface AuthorizationUrlOptions {
     /** OIDC `login_hint`, e.g. the email address to pre-fill. Dropped unless sanitizeLoginHint accepts it. */
@@ -69,8 +86,12 @@ export declare class IdentityClient {
     exchangeCode(code: string, oidcState: OIDCState): Promise<TokenResult>;
     /**
      * Exchange refresh token for new tokens.
+     *
+     * @param timeoutMs - Give up after this long (default: no limit)
+     * @throws TokenEndpointError on a non-2xx answer; a generic Error on
+     *   timeout, network failure or an unreadable answer.
      */
-    refreshToken(refreshToken: string): Promise<RefreshResult>;
+    refreshToken(refreshToken: string, timeoutMs?: number): Promise<RefreshResult>;
     /**
      * Request a narrow-audience access token via RFC 8693 token exchange.
      *

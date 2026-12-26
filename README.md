@@ -171,13 +171,81 @@ The exchange's `subject_token` is the user's own Identity access token (since 1.
 
 Errors are forwarded as OAuth-compliant JSON (`{ error, error_description }`): `400 invalid_target` if the audience isn't allowlisted, `401` if no/invalid session or no usable access token after a refresh attempt (re-authenticate), `503 service_unavailable` if Identity is unreachable or the refresh got a `429` or `5xx`.
 
+## Hourly session re-check (both plugins, since 1.9.0)
+
+With the re-check, an app stops honouring a person within an hour of Identity suspending them or ending their sign-in. A session token lasts one hour, and a middleware asks Identity, with the refresh token, before renewing it. The session as a whole lasts no longer than before (`sessionExpiresIn`, at most 24 hours).
+
+### Without it
+
+Nothing changes on a version bump: session tokens are minted as before, with no new claims, and last `sessionExpiresIn` (default 24 hours). A suspension or sign-out in Identity is not seen until the token expires or the app calls `/auth/refresh`.
+
+### Adopting it, in order
+
+1. **Find every place the session is read.** The re-check renews the session cookie only. A token sent as `Authorization: Bearer` is never renewed, so it stops working within an hour. Another service that reads the same cookie cannot renew it either.
+2. **Create it from the plugin's own options**, so cookie names and attributes match:
+
+   ```typescript
+   const recheck = createSessionRecheck(identityOptions);
+   ```
+
+3. **Install it on the app itself**, after the cookie parser and before anything that reads the session.
+
+   ```typescript
+   // Express
+   import { createIdentityRouter, createSessionRecheck } from '@fortium/identity-client/express';
+
+   app.use(cookieParser(JWT_SECRET));
+   app.use(recheck);
+
+   // Fastify: on the ROOT instance, not inside the /auth scope
+   import { identityPlugin, createSessionRecheck } from '@fortium/identity-client/fastify';
+
+   await app.register(fastifyCookie, { secret: COOKIE_SECRET }); // await it
+   app.addHook('onRequest', recheck);
+   ```
+
+4. **Pass it to the plugin, in the same release.** This is what turns on the one-hour token. Without step 3, step 4 signs people out every hour.
+
+   ```typescript
+   createIdentityRouter({ ...identityOptions, sessionRecheck: recheck });                 // Express
+   await instance.register(identityPlugin, { ...identityOptions, sessionRecheck: recheck }); // Fastify
+   ```
+
+Your own checks need no change: `verifySessionToken` works as before, and the renewed token is already in `req.signedCookies` (Express) or `request.cookies` (Fastify) by the time your code runs.
+
+A token issued before adoption keeps its own expiry, `sessionExpiresIn` after sign-in (24 hours by default). It is re-checked once it is an hour old, but someone who also drops the refresh cookie can use it until it expires. That ends when the last such token expires.
+
+### What the re-check does
+
+| Identity's answer | Result |
+|---|---|
+| Confirms the person | New one-hour token, same `session_end` and `session_id` |
+| `400 invalid_grant`, or names someone else | Auth cookies cleared; the app sees a signed-out person |
+| Cannot be asked (network, timeout after 5 seconds, `429`, `5xx`, other `4xx`, signing keys or ID token) | Kept signed in, never past `session_end`, with a token that runs 40 seconds from the failure; one warning is logged |
+
+A person stays signed in through an Identity outage until `session_end`. In each process the re-check asks at most once per refresh token per 30 seconds, and remembers a refusal for an hour. `/auth/refresh` shares that memory, so a remembered refusal or failure is answered without asking. It does ask again after a confirmation, because it needs fresh tokens and runs `authorize`. The renewal inside `/auth/widget-token` shares the memory the same way.
+
+**Sign-out.** `/logout`, `/switch-account`, a refusal by the re-check, and a refusal or `authorize` error in `/auth/refresh` mark the session as ended, so a request that was already under way cannot sign the browser in again. It does not reach a session token sent as `Authorization: Bearer`, which works until it expires: within an hour, or `sessionExpiresIn` for one issued before adoption. That memory is per process: **an app running more than one instance needs its own signed-out list on `session_id`** (check it where the app reads the session, on every request).
+
+### Things to know
+
+- **The `authorize` hook does not run on a re-check.** It runs at sign-in and on `/auth/refresh`.
+- **Claims.** Tokens gain `session_end` and `session_id`. Neither `authorize` nor anything else you return can set them. Do not re-sign a session with `createSessionToken`: the copy gets a new expiry but keeps the old `session_end`, and is no longer re-checked after it.
+- **Signed-out lists.** `session_id` names one sign-in and is the same in every copy of its session, across re-checks and `/auth/refresh`, with or without the session cookie. It is derived from a hash of the refresh token, which Identity does not rotate during a sign-in. A sign-in with no refresh token gets a random one.
+- **`beforeRecheck(req, session, token)`** (option of `createSessionRecheck`) is called when a session is due, with the session and token as they arrived. Returning `false` leaves the request unchanged, so an expired token stays expired.
+- **Rate limits.** Every re-check is a token request to Identity.
+
+### `POST /auth/refresh` errors (changed in 1.9.0, with or without the re-check)
+
+`400 invalid_grant` from Identity, or an `authorize` hook error, clears the cookies and answers `401 REFRESH_FAILED`. Anything else that stops Identity being asked (network, `429`, `5xx`, signing keys) keeps the cookies and answers `503 IDENTITY_UNAVAILABLE` with `Retry-After: 30`. A frontend should retry a 503 rather than send the person to sign in.
+
 ## Cookies
 
 Both plugins set the same signed httpOnly cookies:
 
 | Cookie | Contents | Max Age |
 |--------|----------|---------|
-| `auth_token` | Session JWT (HS256) | 24 hours |
+| `auth_token` | Session JWT (HS256) | 24 hours; with `sessionRecheck`, until `session_end` |
 | `id_token` | Raw OIDC ID token | 24 hours |
 | `refresh_token` | OIDC refresh token | 7 days |
 | `identity_access_token` | The user's Identity access token and its expiry, used as the `/widget-token` subject (since 1.4.0) | The token's `expires_in` |
@@ -200,6 +268,7 @@ All cookies are signed, httpOnly, sameSite=lax, secure in production.
 | `cookiePrefix` | No | Prefix for cookie names |
 | `postLoginPath` | No | Redirect path after login (default: `/dashboard`); Fastify callers can override per request with `?returnTo=` |
 | `postLogoutPath` | No | Redirect path after logout (default: `/login`) |
+| `sessionRecheck` | No | The middleware from `createSessionRecheck()`; turns on the one-hour token (since 1.9.0, see [above](#hourly-session-re-check-both-plugins-since-190)) |
 | `authorize` | No | Hook called after OIDC auth — check permissions, return extra session data |
 | `getMe` | No | Hook to build `/me` response |
 | `extraCookies` | No | Express only — set additional cookies from tokens (e.g., access token for backend forwarding) |

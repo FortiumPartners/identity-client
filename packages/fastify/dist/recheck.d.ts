@@ -1,0 +1,36 @@
+/**
+ * The hourly session re-check as a Fastify onRequest hook. Add it to the ROOT
+ * instance after @fastify/cookie, which must be awaited:
+ *
+ *   const recheck = createSessionRecheck(identityOptions);
+ *   await app.register(fastifyCookie, { secret });
+ *   app.addHook('onRequest', recheck);
+ *   await app.register(identityPlugin, { ...identityOptions, sessionRecheck: recheck });
+ */
+import type { FastifyRequest, FastifyReply } from 'fastify';
+import '@fastify/cookie';
+import type { MintedSession, RefreshAnswer, SessionPayload } from '@fortium/identity-client';
+import type { IdentityPluginOptions } from './plugin.js';
+export type SessionRecheckOptions = IdentityPluginOptions & {
+    /**
+     * Called when a session is due, with the session and token as they arrived.
+     * Returning false means "do not renew": the request goes on unchanged.
+     */
+    beforeRecheck?: (request: FastifyRequest, session: SessionPayload, token: string) => boolean | Promise<boolean>;
+    /** Clock in epoch milliseconds (default: Date.now). For tests. */
+    now?: () => number;
+    /** How many answers and sign-outs are remembered (default: 10,000). For tests. */
+    memoryLimit?: number;
+};
+export interface SessionRecheck {
+    (request: FastifyRequest, reply: FastifyReply): Promise<void>;
+    /** Used by identityPlugin's `sessionRecheck` option. */
+    mintSession(payload: SessionPayload, refreshToken?: string | null, previousToken?: string | null): Promise<MintedSession>;
+    /** Used by POST /refresh and /widget-token, so that they share the re-check's memory. */
+    refresh(request: FastifyRequest, refreshToken: string): Promise<RefreshAnswer>;
+    /** Used by the sign-out routes and /refresh: remember that this session ended. */
+    end(sessionToken: string | null, refreshToken: string | null): Promise<void>;
+    /** Used before a route sets cookies, after it has awaited anything. */
+    isEnded(sessionToken: string | null, refreshToken: string | null): Promise<boolean>;
+}
+export declare function createSessionRecheck(opts: SessionRecheckOptions): SessionRecheck;
