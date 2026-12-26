@@ -57,7 +57,7 @@ Limit: a token minted before the app adopts this has up to 24 hours left and cou
 
 A request that is already under way when the person signs out must not sign the browser in again.
 
-- With `sessionRecheck` set, `POST /logout`, `GET /logout`, `GET /switch-account`, a refusal in `/refresh` and an `authorize` hook error in `/refresh` mark the session as ended in the shared memory: by `session_id` until its `session_end`, and by refresh token hash as a remembered refusal (an hour). The id is read from a session cookie with a valid signature, expired or not. A token from before adoption has none; the id its pending or remembered re-check gives it is marked instead.
+- With `sessionRecheck` set, `POST /logout`, `GET /logout`, `GET /switch-account`, a refusal in `/refresh` and an `authorize` hook error in `/refresh` mark the session as ended in the shared memory: by `session_id` for 24 hours, the longest any copy of the session can still run (a token from before adoption can run longer, and then until its `exp`), and by refresh token hash as a remembered refusal (an hour). The id is read from a session cookie with a valid signature, expired or not. A token from before adoption has none; the id its pending or remembered re-check gives it is marked instead.
 - The hook checks for an ended `session_id` on every request, and checks both marks again after the token call. `/refresh` and `/widget-token` check after their own calls, before they set cookies.
 - A full memory drops confirmations and failures before it drops a sign-out.
 - The memory is per process. An app running more than one instance needs its own signed-out list on `session_id` for this case.
@@ -89,6 +89,7 @@ Without `sessionRecheck`, `/refresh` behaves as described above.
 
 ## Needed in Identity before the first app adopts
 
+- Identity must not rotate the refresh token of a client with a secret while its grant lasts, so that calls from several processes are safe. It does not today.
 - "refresh token not found" on a renewal must not log at error level. It becomes the normal answer after a suspension or sign-out.
 - The token endpoint's rate limit needs room for the re-checks.
 

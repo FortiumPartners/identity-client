@@ -162,7 +162,8 @@ export function createSessionRecheckCore(config) {
             if (!read)
                 return;
             const { session_id: sessionId, session_end: sessionEnd, exp } = read.session;
-            const until = typeof sessionEnd === 'number' ? sessionEnd : exp;
+            // Another copy of this session, renewed by POST /refresh, can end later than this one.
+            const until = Math.max(typeof sessionEnd === 'number' ? sessionEnd : exp, seconds() + SESSION_MAX_SECONDS);
             if (typeof sessionId === 'string') {
                 markEnded(sessionKey(sessionId), until);
             }

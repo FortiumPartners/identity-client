@@ -1144,6 +1144,17 @@ describe.each([
       },
     );
 
+    it('a sign-out sent with an older copy of the cookie holds past that copy’s session_end', async () => {
+      const { jar } = await signIn(app);
+      setTime(23 * 3600);
+      const renewed = store(jar, await refreshCall(jar));
+      expect(claimsIn(renewed).session_end).toBe(T0s + 47 * 3600);
+      await logout(jar);
+      // Past the older copy's end, and past the hour a refresh token is remembered for.
+      setTime(24 * 3600 + 10 * MIN);
+      expect((await get(renewed)).status).toBe(401);
+    });
+
     it('a /widget-token renewal pending at sign-out sets nothing', async () => {
       const { jar } = await signIn(app);
       const release = holdIdentity();
