@@ -11,12 +11,13 @@ Core, Express and Fastify all move to 1.9.1.
 ### Fixed
 
 - **Fastify: each route answers once.** `/login`, `/callback`, `/me`, `/logout` and `/switch-account` sent their answer without returning it. In an app with an async `onSend` or `preSerialization` hook, Fastify could send a second, empty answer, logged as `ERR_HTTP_HEADERS_SENT`. With a slow hook the browser could get the empty one. (#42)
+- **Fastify: a `401` from `requireAuth` always ends the request.** The same missing `return` let the route's handler run after the `401` in an app with a slow async `onSend` or `preSerialization` hook. An app without such a hook was not affected.
 - **Cookies are cleared with every attribute they were set with.** A browser may ignore a cross-site clear without `SameSite=None; Secure`, so a Fastify app with `cookieSameSite: 'none'` could keep its cookies after a sign-out. (#40)
-- **With `sessionRecheck`, a sign-in Identity refuses leaves a log line** (`info`), with the user id when it is known. So does a refresh token that belongs to someone else (`warn`). The warning for a call that failed now has the user id on `/refresh` and `/widget-token`, and the audience on `/widget-token`. (#43)
+- **With `sessionRecheck`, a sign-in Identity refuses leaves a log line** (`info`), with the session's user id when it is known. When the re-check finds that the refresh token belongs to someone else, that is a `warn` line. The warning for a call that failed now has the user id on `/refresh` and `/widget-token`, and the audience on `/widget-token`. (#43)
 
 ### Action for apps
 
-None.
+None. Code that calls `createSessionRecheckCore` directly passes `log` where it passed `warn`, and `refresh()` takes who it is for as its second argument.
 
 ## [1.9.0] — 2026-12-26
 

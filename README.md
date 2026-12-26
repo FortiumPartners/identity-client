@@ -233,7 +233,7 @@ A person stays signed in through an Identity outage until `session_end`. In each
 - **Claims.** Tokens gain `session_end` and `session_id`. Neither `authorize` nor anything else you return can set them. Do not re-sign a session with `createSessionToken`: the copy gets a new expiry but keeps the old `session_end`, and is no longer re-checked after it.
 - **Signed-out lists.** `session_id` names one sign-in and is the same in every copy of its session, across re-checks and `/auth/refresh`, with or without the session cookie. It is derived from a hash of the refresh token, which Identity does not rotate during a sign-in. A sign-in with no refresh token gets a random one.
 - **`beforeRecheck(req, session, token)`** (option of `createSessionRecheck`) is called when a session is due, with the session and token as they arrived. Returning `false` leaves the request unchanged, so an expired token stays expired.
-- **Logs.** A refusal is one `info` line and a call to Identity that failed is one `warn` line, each with the user id when it is known. A remembered answer logs nothing.
+- **Logs.** When Identity refuses a sign-in, that is one `info` line; when it could not be asked, one `warn` line. Each has the session's user id when it is known. A remembered answer is not logged again.
 - **Rate limits.** Every re-check is a token request to Identity.
 
 ### `POST /auth/refresh` errors (changed in 1.9.0, with or without the re-check)
