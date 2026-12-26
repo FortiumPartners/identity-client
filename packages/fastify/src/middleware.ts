@@ -57,18 +57,16 @@ export function requireAuth(opts: RequireAuthOptions) {
     }
 
     if (!token) {
-      reply.status(401).send({
+      return reply.status(401).send({
         error: { code: 'AUTH_MISSING_TOKEN', message: 'Authentication token is required' },
       });
-      return;
     }
 
     const session = await verifySessionToken(token, sessionConfig);
     if (!session) {
-      reply.status(401).send({
+      return reply.status(401).send({
         error: { code: 'AUTH_INVALID_TOKEN', message: 'Invalid or expired token' },
       });
-      return;
     }
 
     request.user = session;

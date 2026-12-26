@@ -174,10 +174,9 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
     return { token: await createSessionToken(payload, sessionConfig), maxAge: 86400 }; // 24h
   }
 
-  // Helper: options for clearCookie (must include domain to clear cross-subdomain cookies)
-  const clearOpts = opts.cookieDomain
-    ? { path: '/', domain: opts.cookieDomain }
-    : { path: '/' };
+  // Helper: options for clearCookie. The attributes the cookies are set with: a browser
+  // ignores a cross-site clear without SameSite=None, and a clear with another domain.
+  const clearOpts = attributes;
 
   // Helper: unsign a cookie, return value or null
   function unsign(request: FastifyRequest, name: string): string | null {
@@ -257,7 +256,10 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
     let claims: FortiumClaims | undefined;
     if (recheck) {
       // The re-check's memory, as POST /refresh: what it already knows is not asked again.
-      const answer = await recheck.refresh(request, refreshTokenValue);
+      const answer = await recheck.refresh(request, refreshTokenValue, {
+        subjectUserId: session.fortiumUserId,
+        audience,
+      });
       if (answer.kind === 'refused') return refusedByIdentity;
       if (answer.kind === 'failed') return identityUnavailable;
       ({ tokens, claims } = answer);
@@ -432,7 +434,7 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
     const existingStates = parsePendingStates(unsign(request, OIDC_STATE_COOKIE));
     const updatedStates = appendPendingState(existingStates, state);
     reply.setCookie(OIDC_STATE_COOKIE, serializePendingStates(updatedStates), cookieOpts(600));
-    reply.redirect(url);
+    return reply.redirect(url);
   });
 
   // ------------------------------------------------------------------
@@ -549,11 +551,11 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
 
       // Land on this attempt's returnTo (validated at /login, carried in the
       // signed state cookie) or the registration-time default.
-      reply.redirect(oidcState.returnTo ? `${opts.frontendUrl}${oidcState.returnTo}` : postLoginRedirect);
+      return reply.redirect(oidcState.returnTo ? `${opts.frontendUrl}${oidcState.returnTo}` : postLoginRedirect);
     } catch (error) {
       app.log.error({ err: error, message: error instanceof Error ? error.message : String(error) }, 'OIDC callback failed');
       markLoginFailed(reply, 'callback_failed');
-      reply.redirect(`${opts.frontendUrl}/login?error=callback_failed`);
+      return reply.redirect(`${opts.frontendUrl}/login?error=callback_failed`);
     }
   });
 
@@ -576,7 +578,7 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
       return reply.send(result);
     }
 
-    reply.send({ user: { fortiumUserId: session.fortiumUserId, email: session.email } });
+    return reply.send({ user: { fortiumUserId: session.fortiumUserId, email: session.email } });
   });
 
   // ------------------------------------------------------------------
@@ -616,7 +618,7 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
     if (recheck) {
       // Shares the re-check's memory: after a refusal or a failure, repeating
       // this call does not repeat the call to Identity.
-      const answer = await recheck.refresh(request, refreshTokenValue);
+      const answer = await recheck.refresh(request, refreshTokenValue, { sessionToken: sessionCookie });
       if (answer.kind === 'refused') return ended();
       if (answer.kind === 'failed') return unavailable();
       ({ tokens, claims } = answer);
@@ -845,7 +847,7 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
     reply.clearCookie(ACCESS_TOKEN_COOKIE, clearOpts);
 
     const logoutUrl = client.getLogoutUrl(idToken || undefined, postLogoutRedirect);
-    reply.send({ success: true, logoutUrl });
+    return reply.send({ success: true, logoutUrl });
   });
 
   // ------------------------------------------------------------------
@@ -864,7 +866,7 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
     reply.clearCookie(ACCESS_TOKEN_COOKIE, clearOpts);
 
     const logoutUrl = client.getLogoutUrl(idToken || undefined, postLogoutRedirect);
-    reply.redirect(logoutUrl);
+    return reply.redirect(logoutUrl);
   });
 
   // ------------------------------------------------------------------
@@ -885,7 +887,7 @@ async function identityPluginImpl(app: FastifyInstance, opts: IdentityPluginOpti
 
     const identityBase = opts.issuer.replace(/\/oidc$/, '');
     const returnTo = `${opts.frontendUrl}/login?switch=1`;
-    reply.redirect(
+    return reply.redirect(
       `${identityBase}/auth/signout-and-retry?client_id=${encodeURIComponent(opts.clientId)}&return_to=${encodeURIComponent(returnTo)}`,
     );
   });

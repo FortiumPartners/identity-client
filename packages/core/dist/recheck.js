@@ -109,7 +109,7 @@ export function createSessionRecheckCore(config) {
         for (const id of idsOf(read.session, sessionToken, refreshToken))
             markEnded(sessionKey(id), until);
     }
-    async function askIdentity(refreshToken, subjectUserId, warn) {
+    async function askIdentity(refreshToken, { subjectUserId, audience, warn, refused }) {
         // One deadline for both steps: checking the ID token can fetch the signing keys.
         const deadline = AbortSignal.timeout(ASK_TIMEOUT_MS);
         const late = new Promise((_, reject) => {
@@ -126,12 +126,15 @@ export function createSessionRecheckCore(config) {
             return await Promise.race([confirm(), late]);
         }
         catch (err) {
-            if (isRefusedGrant(err))
+            if (isRefusedGrant(err)) {
+                refused?.({ subjectUserId, audience });
                 return { kind: 'refused', at: seconds() };
+            }
             // Never the message: a parser's or a network library's can quote what was sent or received.
             const { code, name } = err;
             warn({
                 subjectUserId,
+                audience,
                 identityStatus: err instanceof TokenEndpointError ? err.statusCode : undefined,
                 oauthError: err instanceof TokenEndpointError ? err.oauthError : undefined,
                 reason: typeof code === 'string' ? code : name,
@@ -142,7 +145,7 @@ export function createSessionRecheckCore(config) {
     // Requests holding the same refresh token share the call and its answer.
     // `reuseConfirmation` false asks again after a confirmation (not after a
     // refusal or a failure, and a pending call is shared either way).
-    function ask(refreshToken, subjectUserId, warn, reuseConfirmation) {
+    function ask(refreshToken, reporting, reuseConfirmation) {
         const key = refreshKey(refreshToken);
         const known = memory.get(key);
         if (known &&
@@ -151,7 +154,7 @@ export function createSessionRecheckCore(config) {
         }
         memory.delete(key);
         makeRoom();
-        const entry = { answer: askIdentity(refreshToken, subjectUserId, warn) };
+        const entry = { answer: askIdentity(refreshToken, reporting) };
         memory.set(key, entry);
         void entry.answer.then((answer) => {
             entry.until = answer.at + REMEMBER_SECONDS[answer.kind];
@@ -184,8 +187,11 @@ export function createSessionRecheckCore(config) {
          * not reused, a remembered refusal or failure is, and its own answer is
          * remembered for the re-check.
          */
-        async refresh(refreshToken, warn) {
-            const answer = await ask(refreshToken, undefined, warn, false);
+        async refresh(refreshToken, warn, caller = {}, refused) {
+            const { sessionToken, audience } = caller;
+            const read = sessionToken ? await readSessionToken(sessionToken, sessionConfig, now()) : null;
+            const subjectUserId = read?.session.fortiumUserId ?? caller.subjectUserId;
+            const answer = await ask(refreshToken, { subjectUserId, audience, warn, refused }, false);
             return answer.kind === 'confirmed'
                 ? { kind: 'confirmed', tokens: answer.tokens, claims: answer.claims }
                 : { kind: answer.kind };
@@ -205,7 +211,7 @@ export function createSessionRecheckCore(config) {
             const read = sessionToken ? await readSessionToken(sessionToken, sessionConfig, now()) : null;
             return anyEnded(idsOf(read?.session, sessionToken, refreshToken));
         },
-        async check({ sessionToken, refreshToken, mayRenew, warn }) {
+        async check({ sessionToken, refreshToken, mayRenew, warn, refused }) {
             if (!sessionToken)
                 return { action: 'none' };
             const read = await readSessionToken(sessionToken, sessionConfig, now());
@@ -230,9 +236,12 @@ export function createSessionRecheckCore(config) {
                 return { action: 'none' };
             if (mayRenew && (await mayRenew(session, sessionToken)) === false)
                 return { action: 'none' };
-            const answer = await ask(refreshToken, session.fortiumUserId, warn, true);
+            const answer = await ask(refreshToken, { subjectUserId: session.fortiumUserId, warn, refused }, true);
             if (answer.kind === 'refused' ||
                 (answer.kind === 'confirmed' && answer.claims.fortium_user_id !== session.fortiumUserId)) {
+                if (answer.kind === 'confirmed') {
+                    refused?.({ subjectUserId: session.fortiumUserId, refreshedUserId: answer.claims.fortium_user_id });
+                }
                 // Here, because the caller drops the cookies before a sign-out route can read them.
                 // A refresh token that names another person is that person's: leave it alone.
                 await endSession(sessionToken, answer.kind === 'refused' ? refreshToken : null);
